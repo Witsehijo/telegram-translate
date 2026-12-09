@@ -1,0 +1,77 @@
+name: Build TransGram APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: build
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - name: Check API credentials
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          if [ -z "$TG_API_ID" ] || [ -z "$TG_API_HASH" ]; then
+            echo "::error::Add the TG_API_ID and TG_API_HASH secrets (Settings > Secrets and variables > Actions). Get them at https://my.telegram.org"
+            exit 1
+          fi
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /usr/local/share/powershell /usr/local/lib/node_modules /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force || true
+          df -h /
+
+      - uses: actions/checkout@v4
+
+      - name: Fetch submodules (shallow)
+        run: git submodule update --init --recursive --depth=1 --jobs 8
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Install NDK and CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;36.0.0" "platforms;android-36" > /dev/null
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Insert API credentials
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          F=TMessagesProj/src/main/java/org/telegram/messenger/BuildVars.java
+          sed -i "s/public static int APP_ID = 4;/public static int APP_ID = ${TG_API_ID};/" $F
+          sed -i "s/public static String APP_HASH = \"014b35b6184100b085b0d0572f9b5103\";/public static String APP_HASH = \"${TG_API_HASH}\";/" $F
+          grep -q "APP_ID = ${TG_API_ID};" $F
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build APK
+        run: ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
+
+      - name: Publish APK as the 'latest' release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK=$(find TMessagesProj_App/build/outputs/apk -name '*.apk' | head -1)
+          cp "$APK" TransGram.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest TransGram.apk --title "TransGram (latest build)" --notes "Built from ${GITHUB_SHA::7}. Open this page on your phone and tap TransGram.apk to install."
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: TransGram
+          path: TransGram.apk
+          if-no-files-found: ignore
