@@ -163,7 +163,7 @@ public class TranslateController extends BaseController {
         return (
             messageObject != null &&
             messageObject.messageOwner != null &&
-            !messageObject.isOutOwner() &&
+            (!messageObject.isOutOwner() || WitseTranslate.isBilingualChat(messageObject.getDialogId())) &&
             !messageObject.isRestrictedMessage &&
             !messageObject.isSponsored() &&
             !(MessageObject.getMedia(messageObject) instanceof TLRPC.TL_messageMediaWidget) &&
@@ -1205,6 +1205,13 @@ public class TranslateController extends BaseController {
                         final int id = pendingTranslation1.messageIds.get(i);
                         final Utilities.Callback4<Boolean, Integer, TLRPC.TL_textWithEntities, String> _callback = pendingTranslation1.callbacks.get(i);
                         final String _text = pendingTranslation1.messageTexts.get(i).text;
+                        final String _typed = WitseTranslate.lookupOriginal(dialogId, _text);
+                        if (_typed != null) {
+                            final TLRPC.TL_textWithEntities typedWithEntities = new TLRPC.TL_textWithEntities();
+                            typedWithEntities.text = _typed;
+                            _callback.run(isTranscription, id, typedWithEntities, toLanguage);
+                            continue;
+                        }
                         TranslateAlert2.alternativeTranslate(_text, null, toLanguage, (result, rateLimit) -> {
                             if (result != null) {
                                 final TLRPC.TL_textWithEntities resultWithEntities = new TLRPC.TL_textWithEntities();

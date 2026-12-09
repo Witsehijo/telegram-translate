@@ -11897,6 +11897,7 @@ public class ChatActivityEnterView extends FrameLayout implements
                         return;
                     }
                     if (!result.alreadyIn(witseTo)) {
+                        org.telegram.messenger.WitseTranslate.rememberOriginal(dialog_id, result.text, witseOriginal);
                         messageEditText.setText(result.text);
                     }
                     witseSkipTranslateOnce = true;

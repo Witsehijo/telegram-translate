@@ -1,12 +1,12 @@
-name: Build TransGram APK
+name: Build TransGram Learn APK
 on:
   push:
-    branches: [main]
+    branches: [learn]
   workflow_dispatch:
 permissions:
   contents: write
 concurrency:
-  group: build
+  group: build-learn
   cancel-in-progress: true
 jobs:
   build:
@@ -65,13 +65,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           APK=$(find TMessagesProj_App/build/outputs/apk -name '*.apk' | head -1)
-          cp "$APK" TransGram.apk
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest TransGram.apk --title "TransGram (latest build)" --notes "Built from ${GITHUB_SHA::7}. Open this page on your phone and tap TransGram.apk to install."
+          cp "$APK" TransGramLearn.apk
+          gh release delete learn-latest --yes --cleanup-tag || true
+          gh release create learn-latest --target learn TransGramLearn.apk --title "TransGram Learn (latest build)" --notes "Built from ${GITHUB_SHA::7}. Open this page on your phone and tap TransGramLearn.apk to install."
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: TransGram
-          path: TransGram.apk
+          name: TransGramLearn
+          path: TransGramLearn.apk
           if-no-files-found: ignore

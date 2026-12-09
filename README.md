@@ -1,3 +1,7 @@
+## TransGram Learn (branch `learn`)
+
+Same as TransGram (branch `main`), plus: in every chat where *Translate my messages…* is on, each message shows **both languages** — your language on top, a thin line, the other language in italics below. For your own messages the top half is exactly what you typed; for theirs it's the translation. Installs next to TransGram as a separate app. APK: release `learn-latest`.
+
 ## TransGram — Telegram for Android with two-way translation
 
 Unofficial fork of [Telegram for Android](https://github.com/DrKLO/Telegram) (GPL v2+), for personal use.

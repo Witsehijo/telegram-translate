@@ -3882,7 +3882,11 @@ public class MessageObject {
             if (type == TYPE_ARTICLE) {
                 generateLayout(null);
             } else if (translatedText != null) {
-                applyNewText(translatedText.text);
+                if (WitseTranslate.isBilingualChat(getDialogId()) && !messageOwner.voiceTranscriptionOpen) {
+                    applyNewText(WitseTranslate.bilingual(translatedText.text, messageOwner.message));
+                } else {
+                    applyNewText(translatedText.text);
+                }
                 generateCaption();
             }
             return replyUpdated || true;
@@ -7925,6 +7929,9 @@ public class MessageObject {
             captionTranslated = true;
             text = messageOwner.translatedText.text;
             entities = messageOwner.translatedText.entities;
+            if (WitseTranslate.isBilingualChat(getDialogId())) {
+                text = WitseTranslate.bilingualPlain(text, messageOwner.message);
+            }
         } else {
             captionSummarized = false;
             captionTranslated = false;

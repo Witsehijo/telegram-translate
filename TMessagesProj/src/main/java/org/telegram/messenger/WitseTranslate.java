@@ -268,6 +268,57 @@ public class WitseTranslate {
         }
     }
 
+    // ---- learn mode: show both languages under every message ----
+
+    /** This build shows every message in both languages (TransGram Learn). */
+    public static final boolean LEARN = true;
+
+    private static final String SEPARATOR = "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500";
+
+    private static String norm(CharSequence s) {
+        return s == null ? "" : s.toString().trim().replaceAll("\\s+", " ").toLowerCase();
+    }
+
+    private static String origKey(long dialogId, CharSequence sent) {
+        return "orig_" + dialogId + "_" + Integer.toHexString(norm(sent).hashCode());
+    }
+
+    /** Remember what I typed, keyed by the translation that was actually sent. */
+    public static void rememberOriginal(long dialogId, String sent, String typed) {
+        if (!LEARN || TextUtils.isEmpty(sent) || TextUtils.isEmpty(typed)) return;
+        prefs().edit().putString(origKey(dialogId, sent), typed).apply();
+    }
+
+    public static String lookupOriginal(long dialogId, CharSequence sent) {
+        if (!LEARN || TextUtils.isEmpty(sent)) return null;
+        return prefs().getString(origKey(dialogId, sent), null);
+    }
+
+    /** True when messages in this chat should be shown in both languages. */
+    public static boolean isBilingualChat(long dialogId) {
+        return LEARN && getOutgoing(dialogId) != null;
+    }
+
+    /** My language on top, a thin line, then the other language in italics. */
+    public static CharSequence bilingual(CharSequence mine, CharSequence other) {
+        if (TextUtils.isEmpty(other) || norm(mine).equals(norm(other))) return mine;
+        android.text.SpannableStringBuilder sb = new android.text.SpannableStringBuilder(mine);
+        sb.append('\n');
+        int s = sb.length();
+        sb.append(SEPARATOR);
+        sb.setSpan(new android.text.style.ForegroundColorSpan(0x80888888), s, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        sb.append('\n');
+        s = sb.length();
+        sb.append(other);
+        sb.setSpan(new android.text.style.StyleSpan(android.graphics.Typeface.ITALIC), s, sb.length(), android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return sb;
+    }
+
+    public static String bilingualPlain(String mine, String other) {
+        if (TextUtils.isEmpty(other) || norm(mine).equals(norm(other))) return mine;
+        return mine + "\n" + SEPARATOR + "\n" + other;
+    }
+
     // ---- captions on photos / videos / files ----
 
     private static final ThreadLocal<Boolean> bypass = new ThreadLocal<>();
@@ -305,7 +356,10 @@ public class WitseTranslate {
             final int index = i;
             translateAsync(t, lang, (r, err) -> {
                 if (r != null) {
-                    if (!r.alreadyIn(lang)) out.set(index, r.text);
+                    if (!r.alreadyIn(lang)) {
+                        out.set(index, r.text);
+                        rememberOriginal(dialogId, r.text, t);
+                    }
                 } else {
                     failed[0] = true;
                 }
@@ -335,7 +389,7 @@ public class WitseTranslate {
         final ArrayList<String> values = new ArrayList<>();
         final ArrayList<CharSequence> labels = new ArrayList<>();
         values.add(null);
-        labels.add((current == null ? "✓ " : "") + "Off — send what I type");
+        labels.add((current == null ? "✓ " : "") + (LEARN ? "Off — send what I type, show one language" : "Off — send what I type"));
         values.add("__deepl__");
         labels.add(hasDeepL() ? "DeepL key: set (tap to change)" : "Use DeepL (optional API key)…");
         for (String c : codes) {
@@ -352,6 +406,11 @@ public class WitseTranslate {
                 return;
             }
             setOutgoing(dialogId, v);
+            if (LEARN && v != null) {
+                TranslateController tc = MessagesController.getInstance(fragment.getCurrentAccount()).getTranslateController();
+                tc.setHideTranslateDialog(dialogId, false, true);
+                tc.toggleTranslatingDialog(dialogId, true);
+            }
             if (onChanged != null) onChanged.run();
         });
         fragment.showDialog(b.create());
