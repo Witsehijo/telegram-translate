@@ -268,6 +268,58 @@ public class WitseTranslate {
         }
     }
 
+    // ---- captions on photos / videos / files ----
+
+    private static final ThreadLocal<Boolean> bypass = new ThreadLocal<>();
+
+    /** Runs r with caption translation switched off (used to resend after translating). */
+    public static void runBypassed(Runnable r) {
+        bypass.set(true);
+        try {
+            r.run();
+        } finally {
+            bypass.set(false);
+        }
+    }
+
+    /**
+     * If outgoing translation is on for this chat and any caption is non-empty, translates them
+     * and calls onDone (UI thread) with the list (same size, untranslatable/failed entries kept),
+     * then returns true. Returns false when there's nothing to do, so the caller sends as normal.
+     */
+    public static boolean translateCaptions(long dialogId, MessageObject editing, ArrayList<String> texts, Utilities.Callback<ArrayList<String>> onDone) {
+        if (Boolean.TRUE.equals(bypass.get()) || editing != null || texts == null) return false;
+        final String lang = getOutgoing(dialogId);
+        if (lang == null) return false;
+        boolean any = false;
+        for (String t : texts) if (t != null && t.trim().length() > 0) any = true;
+        if (!any) return false;
+
+        final ArrayList<String> out = new ArrayList<>(texts);
+        final int[] pending = {0};
+        final boolean[] failed = {false};
+        for (String t : texts) if (t != null && t.trim().length() > 0) pending[0]++;
+        for (int i = 0; i < texts.size(); i++) {
+            final String t = texts.get(i);
+            if (t == null || t.trim().length() == 0) continue;
+            final int index = i;
+            translateAsync(t, lang, (r, err) -> {
+                if (r != null) {
+                    if (!r.alreadyIn(lang)) out.set(index, r.text);
+                } else {
+                    failed[0] = true;
+                }
+                if (--pending[0] == 0) {
+                    if (failed[0]) {
+                        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Caption translation failed, sent as typed", android.widget.Toast.LENGTH_LONG).show();
+                    }
+                    onDone.run(out);
+                }
+            });
+        }
+        return true;
+    }
+
     // ---- UI ----
 
     /** Chat menu entry: pick the language your messages in this chat are sent in. */

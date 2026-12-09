@@ -7,7 +7,9 @@ Unofficial fork of [Telegram for Android](https://github.com/DrKLO/Telegram) (GP
 - **Your messages:** chat menu (⋮) → *Translate my messages…* → pick a language. From then on, whatever you type in that chat is translated before it is sent. The input field shows `Message → Spanish` so you know it's on. If the text already is in that language it's sent unchanged; if translation fails, nothing is sent.
 - **DeepL (optional):** same menu → *Use DeepL…*, paste a key (free keys end in `:fx`). Google is used as fallback.
 
-**Limits:** captions on photos/videos and message edits aren't translated on send; formatting (bold, links) in outgoing messages is dropped when translated. Push notifications use Telegram's dummy Firebase project, so turn on *Settings → Notifications → Keep-Alive Service* if notifications arrive late.
+**Captions** on photos, videos and files are translated too (if that fails, the caption is sent as typed so you don't lose the media).
+
+**Limits:** message edits aren't translated; formatting (bold, links) in outgoing messages is dropped when translated. Push notifications use Telegram's dummy Firebase project, so turn on *Settings → Notifications → Keep-Alive Service* if notifications arrive late.
 
 **Building:** add repository secrets `TG_API_ID` and `TG_API_HASH` (from https://my.telegram.org) and push to `main`. GitHub Actions builds an arm64 APK and publishes it as the `latest` release. The changes are in `org/telegram/messenger/WitseTranslate.java` plus small `// witse` patches.
 
