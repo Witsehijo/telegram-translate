@@ -44922,6 +44922,9 @@ public class ChatActivity extends BaseFragment implements
             if (chatTheme == null && backgroundDrawable == null) {
                 return Theme.getColor(key);
             }
+            if (chatTheme == null && org.telegram.messenger.WitseUI.isOverridden(key)) {
+                return Theme.getColor(key);
+            }
 
             if (!ignoreAnimation && animatingColors != null) {
                 int index = animatingColors.indexOfKey(key);

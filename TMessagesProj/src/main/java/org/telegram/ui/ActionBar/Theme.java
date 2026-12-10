@@ -8758,6 +8758,11 @@ public class Theme {
     }
 
     public static int getCurrentColor(int key) {
+        final SparseIntArray witse = org.telegram.messenger.WitseUI.table(); // TransGram colour overrides
+        if (witse != null) {
+            final int wi = witse.indexOfKey(key);
+            if (wi >= 0) return witse.valueAt(wi);
+        }
         return currentColors.get(key);
     }
 
@@ -8791,6 +8796,11 @@ public class Theme {
      * and not published yet ({@link ThemeAccent#fillAccentColors}).
      */
     private static int getColorFromTable(SparseIntArray currentColors, int key, boolean[] isDefault) {
+        final SparseIntArray witse = org.telegram.messenger.WitseUI.table(); // TransGram colour overrides
+        if (witse != null) {
+            final int wi = witse.indexOfKey(key);
+            if (wi >= 0) return witse.valueAt(wi);
+        }
         if (serviceBitmapShader != null && (key_chat_serviceText == key || key_chat_serviceLink == key || key_chat_serviceIcon == key
                 || key_chat_stickerReplyLine == key || key_chat_stickerReplyNameText == key || key_chat_stickerReplyMessageText == key)) {
             return 0xffffffff;

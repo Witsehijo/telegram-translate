@@ -7,6 +7,8 @@ Unofficial fork of [Telegram for Android](https://github.com/DrKLO/Telegram) (GP
 - **Your messages:** chat menu (⋮) → *Translate my messages…* → pick a language. From then on, whatever you type in that chat is translated before it is sent. The input field shows `Message → Spanish` so you know it's on. If the text already is in that language it's sent unchanged; if translation fails, nothing is sent.
 - **DeepL (optional):** same menu → *Use DeepL…*, paste a key (free keys end in `:fx`). Google is used as fallback.
 
+**Personalization:** Settings → *TransGram*: colours for your bubbles, their bubbles, accent and links (on top of any theme), bubble roundness, compact mode, big emoji, system bold font, seconds in message times, hide stories / Premium rows / your phone number, plus shortcuts to backgrounds, themes and night mode. All app icons are unlocked.
+
 **Captions** on photos, videos and files are translated too (if that fails, the caption is sent as typed so you don't lose the media).
 
 **Limits:** message edits aren't translated; formatting (bold, links) in outgoing messages is dropped when translated. Push notifications use Telegram's dummy Firebase project, so turn on *Settings → Notifications → Keep-Alive Service* if notifications arrive late.

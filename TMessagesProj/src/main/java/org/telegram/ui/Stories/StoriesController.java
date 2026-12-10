@@ -281,6 +281,7 @@ public class StoriesController {
     }
 
     public boolean hasStories() {
+        if (org.telegram.messenger.WitseUI.hideStories()) return false;
         return (dialogListStories != null && dialogListStories.size() > 0) || hasSelfStories();
     }
 
