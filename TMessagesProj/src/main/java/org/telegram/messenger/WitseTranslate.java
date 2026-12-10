@@ -88,6 +88,35 @@ public class WitseTranslate {
         prefs().edit().putString("deepl_key", key == null ? "" : key.trim()).apply();
     }
 
+    /** Language the live voice text is also shown in while recording; null = off. Russian unless changed. */
+    public static String getVoiceLang() {
+        String v = prefs().getString("voice_lang", "ru");
+        return TextUtils.isEmpty(v) ? null : v;
+    }
+
+    public static void setVoiceLang(String lang) {
+        prefs().edit().putString("voice_lang", lang == null ? "" : lang).apply();
+    }
+
+    /** A flag-ish marker for a language code (falls back to the code itself). */
+    public static String flag(String code) {
+        if (code == null) return "";
+        switch (normalize(code)) {
+            case "ru": return "\uD83C\uDDF7\uD83C\uDDFA";
+            case "en": return "\uD83C\uDDEC\uD83C\uDDE7";
+            case "nl": return "\uD83C\uDDF3\uD83C\uDDF1";
+            case "fr": return "\uD83C\uDDEB\uD83C\uDDF7";
+            case "de": return "\uD83C\uDDE9\uD83C\uDDEA";
+            case "es": return "\uD83C\uDDEA\uD83C\uDDF8";
+            case "it": return "\uD83C\uDDEE\uD83C\uDDF9";
+            case "uk": return "\uD83C\uDDFA\uD83C\uDDE6";
+            case "pl": return "\uD83C\uDDF5\uD83C\uDDF1";
+            case "pt": return "\uD83C\uDDF5\uD83C\uDDF9";
+            case "tr": return "\uD83C\uDDF9\uD83C\uDDF7";
+            default: return code.toUpperCase() + ":";
+        }
+    }
+
     public static boolean hasDeepL() {
         return !TextUtils.isEmpty(getDeepLKey());
     }

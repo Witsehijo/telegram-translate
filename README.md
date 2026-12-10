@@ -9,6 +9,8 @@ Unofficial fork of [Telegram for Android](https://github.com/DrKLO/Telegram) (GP
 
 **Personalization:** Settings → *TransGram*: colours for your bubbles, their bubbles, accent and links (on top of any theme), bubble roundness, compact mode, big emoji, system bold font, seconds in message times, hide stories / Premium rows / your phone number, plus shortcuts to backgrounds, themes and night mode. All app icons are unlocked.
 
+**Voice messages:** while recording, the live text of what you say is also shown in Russian (change or turn off in Settings → TransGram).
+
 **Captions** on photos, videos and files are translated too (if that fails, the caption is sent as typed so you don't lose the media).
 
 **Limits:** message edits aren't translated; formatting (bold, links) in outgoing messages is dropped when translated. Push notifications use Telegram's dummy Firebase project, so turn on *Settings → Notifications → Keep-Alive Service* if notifications arrive late.

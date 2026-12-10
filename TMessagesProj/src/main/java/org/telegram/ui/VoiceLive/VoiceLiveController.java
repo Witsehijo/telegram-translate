@@ -128,6 +128,37 @@ public class VoiceLiveController implements DictationRecognizer.Listener, VoiceL
     private VoiceLiveOverlay overlay;
     private String text = "";
     private boolean recognizerDone;
+
+    // TransGram: the live text also shown in another language (Russian by default)
+    private String witseLine = "", witseLineFor = "", witsePending = "";
+    private final Runnable witseTranslate = () -> {
+        final String lang = org.telegram.messenger.WitseTranslate.getVoiceLang();
+        final String src = text.trim();
+        if (lang == null || src.isEmpty()) return;
+        org.telegram.messenger.WitseTranslate.translateAsync(src, lang, (r, e) -> {
+            if (r == null || state == IDLE) return;
+            witseLine = r.alreadyIn(lang) ? "" : r.text;
+            witseLineFor = src;
+            if (this.overlay != null && this.state == LIVE) this.overlay.setText(withWitseLine(this.text), -1);
+            if (this.fieldOverlay != null) pushWords();
+        });
+    };
+
+    /** the text as shown: the transcript, then the translation on its own line */
+    private String withWitseLine(String shown) {
+        if (org.telegram.messenger.WitseTranslate.getVoiceLang() == null || witseLine.isEmpty() || shown == null || shown.trim().isEmpty()) return shown;
+        return shown + "\n\n" + org.telegram.messenger.WitseTranslate.flag(org.telegram.messenger.WitseTranslate.getVoiceLang()) + " " + witseLine;
+    }
+
+    /** a translation of the latest text, a moment after it stops changing */
+    private void witseSchedule() {
+        if (org.telegram.messenger.WitseTranslate.getVoiceLang() == null) return;
+        final String src = text.trim();
+        if (src.isEmpty() || src.equals(witsePending)) return;
+        witsePending = src;
+        AndroidUtilities.cancelRunOnUIThread(witseTranslate);
+        AndroidUtilities.runOnUIThread(witseTranslate, 600);
+    }
     private long preparedAt, liveAt;
 
     // tap stats (recorder thread writes, UI thread reads for the log)
@@ -504,7 +535,11 @@ public class VoiceLiveController implements DictationRecognizer.Listener, VoiceL
             b.append(all.get(i).w);
         }
         text = b.toString();
+        if (!trimming && !witseLine.isEmpty() && org.telegram.messenger.WitseTranslate.getVoiceLang() != null && !text.trim().isEmpty()) {
+            list.add("\n\n" + org.telegram.messenger.WitseTranslate.flag(org.telegram.messenger.WitseTranslate.getVoiceLang()) + " " + witseLine); // display only, never sent
+        }
         if (fieldOverlay != null) fieldOverlay.setWords(list, java.util.Arrays.copyOf(shownCut, n), trimming);
+        witseSchedule();
     }
 
     private void showField() {
@@ -1164,6 +1199,8 @@ public class VoiceLiveController implements DictationRecognizer.Listener, VoiceL
         }
         state = IDLE;
         beforeStyle = null;
+        AndroidUtilities.cancelRunOnUIThread(witseTranslate);
+        witseLine = witseLineFor = witsePending = "";
         AndroidUtilities.cancelRunOnUIThread(trimPoll);
         if (finishing != null) {
             finishing.cancel();
@@ -1261,7 +1298,8 @@ public class VoiceLiveController implements DictationRecognizer.Listener, VoiceL
     public void onText(String full, int stable) {
         if (state != LIVE) return;
         text = full == null ? "" : full;
-        if (overlay != null) overlay.setText(text, stable); // [VOICE-LIVE-STABLE] the streaming tail at half colour
+        if (overlay != null) overlay.setText(withWitseLine(text), stable); // [VOICE-LIVE-STABLE] the streaming tail at half colour
+        witseSchedule();
     }
 
     @Override
@@ -1407,7 +1445,7 @@ public class VoiceLiveController implements DictationRecognizer.Listener, VoiceL
             // nothing heard and nothing more to come: the overlay would only be in the way of the voice message
             if (overlay != null) overlay.hide();
         } else if (overlay != null) {
-            overlay.setText(text);
+            overlay.setText(withWitseLine(text));
             overlay.setListening(false);
         }
     }

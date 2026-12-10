@@ -39,7 +39,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
     private static final int ID_WALLPAPER = 10, ID_THEMES = 11, ID_NIGHT = 12;
     private static final int ID_COMPACT = 20, ID_BIG_EMOJI = 21, ID_BOLD_FONT = 22, ID_SECONDS = 23;
     private static final int ID_HIDE_STORIES = 30, ID_HIDE_PREMIUM = 31, ID_HIDE_PHONE = 32;
-    private static final int ID_DEEPL = 40;
+    private static final int ID_DEEPL = 40, ID_VOICE_LANG = 41;
     private static final int ID_RESET = 50;
 
     private static final int[] PALETTE = {
@@ -119,7 +119,9 @@ public class TransGramSettingsActivity extends UniversalFragment {
 
         items.add(UItem.asHeader("Translation"));
         items.add(UItem.asButton(ID_DEEPL, R.drawable.msg_translate, "DeepL API key", WitseTranslate.hasDeepL() ? "Set" : "Not set — using Google"));
-        items.add(UItem.asShadow("Per chat: ⋮ → Translate my messages…"));
+        final String voiceLang = WitseTranslate.getVoiceLang();
+        items.add(UItem.asButton(ID_VOICE_LANG, R.drawable.msg_translate, "Voice message text also in", voiceLang == null ? "Off" : WitseTranslate.languageName(voiceLang)));
+        items.add(UItem.asShadow("While you record a voice message, the live text of what you say is also shown in this language. Per chat: ⋮ → Translate my messages…"));
 
         items.add(UItem.asButton(ID_RESET, "Reset TransGram personalization").red());
         items.add(UItem.asShadow(null));
@@ -169,6 +171,9 @@ public class TransGramSettingsActivity extends UniversalFragment {
             case ID_DEEPL:
                 WitseTranslate.showDeepLKeyDialog(this);
                 break;
+            case ID_VOICE_LANG:
+                pickVoiceLanguage();
+                return;
             case ID_RESET:
                 confirmReset();
                 return;
@@ -187,6 +192,31 @@ public class TransGramSettingsActivity extends UniversalFragment {
     public void onResume() {
         super.onResume();
         if (listView != null) listView.adapter.update(false); // DeepL key may have changed
+    }
+
+    private void pickVoiceLanguage() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final String current = WitseTranslate.getVoiceLang();
+        final java.util.LinkedHashSet<String> codes = new java.util.LinkedHashSet<>();
+        codes.add("ru");
+        for (org.telegram.messenger.TranslateController.Language l : org.telegram.messenger.TranslateController.getSuggestedLanguages(null)) codes.add(l.code);
+        for (org.telegram.messenger.TranslateController.Language l : org.telegram.messenger.TranslateController.getLanguages()) codes.add(l.code);
+        final ArrayList<String> values = new ArrayList<>();
+        final ArrayList<CharSequence> labels = new ArrayList<>();
+        values.add(null);
+        labels.add((current == null ? "✓ " : "") + "Off");
+        for (String c : codes) {
+            values.add(c);
+            labels.add((c.equals(current) ? "✓ " : "") + WitseTranslate.languageName(c));
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle("Voice message text also in");
+        b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
+            WitseTranslate.setVoiceLang(values.get(which));
+            listView.adapter.update(true);
+        });
+        showDialog(b.create());
     }
 
     private void confirmReset() {
