@@ -810,7 +810,7 @@ public class WitseTranslate {
         // kind, name, base URL, suggested model
         {"openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
         {"anthropic", "Claude (Anthropic)", "https://api.anthropic.com", "claude-haiku-5-5"},
-        {"gemini", "Gemini (Google AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"},
+        {"gemini", "Gemini (Google AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite"},
         {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"},
         {"groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"},
         {"custom", "Other / own server (OpenAI-compatible, e.g. Ollama)", "", ""},
@@ -819,7 +819,12 @@ public class WitseTranslate {
     /** An AI model translates the whole batch as a JSON array. */
     private static ArrayList<Result> ai(ArrayList<String> texts, String target) throws Exception {
         final String kind = getSetting("ai_kind");
-        final String model = getSetting("ai_model");
+        String model = getSetting("ai_model");
+        if ("gemini".equals(kind) && model.startsWith("gemini-2.")) {
+            // Google now limits the 2.x models to accounts that already used them (new keys get 404)
+            model = "gemini-3.5-flash-lite";
+            setSetting("ai_model", model);
+        }
         final String key = getSetting("ai_key");
         String base = getSetting("ai_base");
         if (TextUtils.isEmpty(base)) {
