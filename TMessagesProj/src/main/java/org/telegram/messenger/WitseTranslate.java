@@ -642,10 +642,14 @@ public class WitseTranslate {
     private static final String UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36";
 
     private static String post(String url, String contentType, String body, String auth, String service) throws IOException {
+        return post(url, contentType, body, auth, service, 10000);
+    }
+
+    private static String post(String url, String contentType, String body, String auth, String service, int readTimeoutMs) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setRequestMethod("POST");
         conn.setConnectTimeout(8000);
-        conn.setReadTimeout(10000);
+        conn.setReadTimeout(readTimeoutMs);
         conn.setDoOutput(true);
         conn.setRequestProperty("User-Agent", UA);
         conn.setRequestProperty("Content-Type", contentType);
@@ -869,12 +873,17 @@ public class WitseTranslate {
         } else {
             JSONObject payload = new JSONObject()
                 .put("model", model)
-                .put("temperature", 0)
                 .put("messages", new JSONArray()
                     .put(new JSONObject().put("role", "system").put("content", instructions))
                     .put(new JSONObject().put("role", "user").put("content", in.toString())));
+            if ("gemini".equals(kind)) {
+                payload.put("reasoning_effort", "low"); // Gemini 3 always "thinks" first; keep that short for chat messages
+            } else {
+                payload.put("temperature", 0);
+            }
+            // AI models can take a while (thinking, long batches): give them up to 60 s instead of 10
             JSONObject res = new JSONObject(post(base + "/chat/completions", "application/json", payload.toString(),
-                TextUtils.isEmpty(key) ? null : "Bearer " + key, "AI model"));
+                TextUtils.isEmpty(key) ? null : "Bearer " + key, "AI model", 60000));
             reply = res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
         }
         int a = reply.indexOf('['), b = reply.lastIndexOf(']');
