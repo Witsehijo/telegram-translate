@@ -128,11 +128,70 @@ public class WitseTranslate {
 
     // ---- translation ----
 
+    /** An HTTP error from a translation service (429 = too many requests). */
+    public static class HttpError extends IOException {
+        public final int code;
+        HttpError(String service, int code) {
+            super(service + " returned " + code);
+            this.code = code;
+        }
+        boolean isLimit() {
+            return code == 429 || code == 403 || code == 503;
+        }
+    }
+
+    /** Failure that tells the user something useful. */
+    public static class TranslateFailed extends IOException {
+        public final boolean rateLimited;
+        TranslateFailed(String message, boolean rateLimited, Throwable cause) {
+            super(message, cause);
+            this.rateLimited = rateLimited;
+        }
+    }
+
+    // Same text + language is never fetched twice (chats re-render, voice text repeats itself).
+    private static final android.util.LruCache<String, Result> cache = new android.util.LruCache<>(1000);
+
+    // Things you're waiting for (sending, voice text, one message) run right away, two at a time.
+    private static final java.util.concurrent.ExecutorService foreground = java.util.concurrent.Executors.newFixedThreadPool(2);
+    // Translating a whole chat goes one message at a time with a short gap: firing 30 requests at once is
+    // what makes Google's free endpoint block you for a while.
+    private static final java.util.concurrent.ExecutorService background = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private static long lastBackgroundRequest;
+    private static final long BACKGROUND_GAP_MS = 350;
+
+    // Per service: don't call it again until this time (set after it said "too many requests").
+    private static final long[] cooldownUntil = new long[4];
+    private static final int SVC_DEEPL = 0, SVC_GTX = 1, SVC_DICT = 2, SVC_MOBILE = 3;
+    private static final long COOLDOWN_MS = 90_000;
+
     public static void translateAsync(String text, String target, Callback callback) {
-        Utilities.globalQueue.postRunnable(() -> {
+        run(foreground, false, text, target, callback);
+    }
+
+    /** For translating many messages (a whole chat): spaced out so the free services don't block us. */
+    public static void translateBackgroundAsync(String text, String target, Callback callback) {
+        run(background, true, text, target, callback);
+    }
+
+    private static void run(java.util.concurrent.ExecutorService pool, boolean spaced, String text, String target, Callback callback) {
+        final Result cached = cache.get(cacheKey(text, target));
+        if (cached != null) {
+            AndroidUtilities.runOnUIThread(() -> callback.run(cached, null));
+            return;
+        }
+        pool.execute(() -> {
             Result r = null;
             Exception err = null;
             try {
+                if (spaced) {
+                    Result c = cache.get(cacheKey(text, target));
+                    if (c == null) {
+                        long wait = lastBackgroundRequest + BACKGROUND_GAP_MS - System.currentTimeMillis();
+                        if (wait > 0) Thread.sleep(wait);
+                        lastBackgroundRequest = System.currentTimeMillis();
+                    }
+                }
                 r = translate(text, target);
             } catch (Exception e) {
                 err = e;
@@ -144,29 +203,72 @@ public class WitseTranslate {
         });
     }
 
-    /** Blocking: call it off the main thread. DeepL first when a key is set, Google otherwise or as fallback. */
+    private static String cacheKey(String text, String target) {
+        return normalize(target) + "\u0001" + text;
+    }
+
+    /** A sentence for the user explaining why it failed. */
+    public static String describe(Exception e) {
+        if (e instanceof TranslateFailed) return e.getMessage();
+        if (e instanceof java.net.UnknownHostException) return "No internet connection.";
+        if (e instanceof java.net.SocketTimeoutException) return "The translation service didn't answer in time.";
+        return "The translation service didn't answer.";
+    }
+
+    /**
+     * Blocking: call it off the main thread. DeepL first when a key is set, then three Google services in turn.
+     * A service that says "too many requests" is skipped for a while; if everything fails it waits a moment and
+     * tries once more.
+     */
     public static Result translate(String text, String target) throws IOException {
-        String t = normalize(target);
-        String key = getDeepLKey();
-        if (!TextUtils.isEmpty(key) && deeplTarget(t) != null) {
-            try {
-                return deepl(text, t, key);
-            } catch (Exception e) {
-                FileLog.e(e); // quota used up, bad key, ... fall through to Google
-            }
-        }
+        final String t = normalize(target);
+        final String ck = cacheKey(text, target);
+        Result c = cache.get(ck);
+        if (c != null) return c;
         IOException last = null;
-        try {
-            return googleGtx(text, t);
-        } catch (Exception e) {
-            last = e instanceof IOException ? (IOException) e : new IOException(e);
+        boolean limited = false;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (attempt == 1) {
+                try {
+                    Thread.sleep(1500);
+                } catch (InterruptedException ignore) {}
+            }
+            for (int svc = 0; svc < 4; svc++) {
+                if (System.currentTimeMillis() < cooldownUntil[svc]) {
+                    limited = true;
+                    continue;
+                }
+                try {
+                    Result r;
+                    switch (svc) {
+                        case SVC_DEEPL:
+                            String key = getDeepLKey();
+                            if (TextUtils.isEmpty(key) || deeplTarget(t) == null) continue;
+                            r = deepl(text, t, key);
+                            break;
+                        case SVC_GTX: r = googleGtx(text, t); break;
+                        case SVC_DICT: r = googleDict(text, t); break;
+                        default: r = googleMobile(text, t); break;
+                    }
+                    cache.put(ck, r);
+                    return r;
+                } catch (HttpError e) {
+                    last = e;
+                    if (e.isLimit() || (svc == SVC_DEEPL && e.code == 456)) { // 456 = DeepL quota used up
+                        cooldownUntil[svc] = System.currentTimeMillis() + (svc == SVC_DEEPL ? 30 * 60_000L : COOLDOWN_MS);
+                        limited = true;
+                    }
+                } catch (Exception e) {
+                    last = e instanceof IOException ? (IOException) e : new IOException(e);
+                }
+            }
+            if (last instanceof java.net.UnknownHostException) break; // offline: waiting won't help
         }
-        try {
-            return googleDict(text, t);
-        } catch (Exception e) {
-            last = e instanceof IOException ? (IOException) e : new IOException(e);
+        if (limited) {
+            throw new TranslateFailed("Google is limiting free translations right now (too many in a short time). Try again in a minute" + (hasDeepL() ? "." : ", or add a free DeepL key in Settings → TransGram."), true, last);
         }
-        throw last;
+        throw last instanceof java.net.UnknownHostException || last instanceof java.net.SocketTimeoutException ? last
+            : new TranslateFailed("The translation service didn't answer" + (last != null && last.getMessage() != null ? " (" + last.getMessage() + ")" : "") + ".", false, last);
     }
 
     private static String normalize(String code) {
@@ -215,7 +317,7 @@ public class WitseTranslate {
         conn.setReadTimeout(8000);
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36");
         try {
-            if (conn.getResponseCode() != 200) throw new IOException("Google Translate returned " + conn.getResponseCode());
+            if (conn.getResponseCode() != 200) throw new HttpError("Google Translate", conn.getResponseCode());
             return readAll(conn);
         } finally {
             conn.disconnect();
@@ -244,7 +346,7 @@ public class WitseTranslate {
         String body;
         try {
             conn.getOutputStream().write(("q=" + enc(text)).getBytes("UTF-8"));
-            if (conn.getResponseCode() != 200) throw new IOException("Google Translate returned " + conn.getResponseCode());
+            if (conn.getResponseCode() != 200) throw new HttpError("Google Translate", conn.getResponseCode());
             body = readAll(conn);
         } finally {
             conn.disconnect();
@@ -274,6 +376,18 @@ public class WitseTranslate {
         return new Result(root.getString(0), "", "Google");
     }
 
+    /** Third Google service: the mobile web page (separate limits from the two APIs above). */
+    private static Result googleMobile(String text, String target) throws Exception {
+        String url = "https://translate.google.com/m?sl=auto&hl=en&tl=" + enc(target) + "&q=" + enc(text);
+        if (url.length() > 7000) throw new IOException("Too long for the mobile page");
+        String html = get(url);
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("class=\"result-container\">(.*?)</div>", java.util.regex.Pattern.DOTALL).matcher(html);
+        if (!m.find()) throw new IOException("Unexpected page from Google");
+        String out = android.text.Html.fromHtml(m.group(1)).toString().trim();
+        if (out.isEmpty()) throw new IOException("Empty translation");
+        return new Result(out, "", "Google");
+    }
+
     private static Result deepl(String text, String target, String key) throws Exception {
         String host = key.trim().endsWith(":fx") ? "https://api-free.deepl.com" : "https://api.deepl.com";
         HttpURLConnection conn = (HttpURLConnection) new URL(host + "/v2/translate").openConnection();
@@ -288,7 +402,7 @@ public class WitseTranslate {
             .put("target_lang", deeplTarget(target));
         try {
             conn.getOutputStream().write(payload.toString().getBytes("UTF-8"));
-            if (conn.getResponseCode() != 200) throw new IOException("DeepL returned " + conn.getResponseCode());
+            if (conn.getResponseCode() != 200) throw new HttpError("DeepL", conn.getResponseCode());
             JSONObject res = new JSONObject(readAll(conn));
             JSONObject t = res.getJSONArray("translations").getJSONObject(0);
             return new Result(t.getString("text"), t.optString("detected_source_language"), "DeepL");
@@ -327,6 +441,7 @@ public class WitseTranslate {
         final ArrayList<String> out = new ArrayList<>(texts);
         final int[] pending = {0};
         final boolean[] failed = {false};
+        final Exception[] lastError = {null};
         for (String t : texts) if (t != null && t.trim().length() > 0) pending[0]++;
         for (int i = 0; i < texts.size(); i++) {
             final String t = texts.get(i);
@@ -337,10 +452,11 @@ public class WitseTranslate {
                     if (!r.alreadyIn(lang)) out.set(index, r.text);
                 } else {
                     failed[0] = true;
+                    lastError[0] = err;
                 }
                 if (--pending[0] == 0) {
                     if (failed[0]) {
-                        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Caption translation failed, sent as typed", android.widget.Toast.LENGTH_LONG).show();
+                        android.widget.Toast.makeText(ApplicationLoader.applicationContext, "Caption sent as typed. " + describe(lastError[0]), android.widget.Toast.LENGTH_LONG).show();
                     }
                     onDone.run(out);
                 }

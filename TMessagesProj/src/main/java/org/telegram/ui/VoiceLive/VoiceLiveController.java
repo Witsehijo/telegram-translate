@@ -157,7 +157,7 @@ public class VoiceLiveController implements DictationRecognizer.Listener, VoiceL
         if (src.isEmpty() || src.equals(witsePending)) return;
         witsePending = src;
         AndroidUtilities.cancelRunOnUIThread(witseTranslate);
-        AndroidUtilities.runOnUIThread(witseTranslate, 600);
+        AndroidUtilities.runOnUIThread(witseTranslate, 1200);
     }
     private long preparedAt, liveAt;
 

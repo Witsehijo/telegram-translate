@@ -11893,7 +11893,22 @@ public class ChatActivityEnterView extends FrameLayout implements
                         return; // text was changed while translating: don't send anything
                     }
                     if (result == null) {
-                        android.widget.Toast.makeText(getContext(), "Translation failed, message not sent. Check your connection or turn translation off for this chat.", android.widget.Toast.LENGTH_LONG).show();
+                        // witse: say why, and let me send it as typed or try again
+                        org.telegram.ui.ActionBar.AlertDialog.Builder b = new org.telegram.ui.ActionBar.AlertDialog.Builder(getContext(), resourcesProvider);
+                        b.setTitle("Couldn't translate");
+                        b.setMessage(org.telegram.messenger.WitseTranslate.describe(error) + "\n\nYour message hasn't been sent.");
+                        b.setPositiveButton("Try again", (d, w) -> sendMessageInternal(notify, scheduleDate, scheduleRepeatPeriod, payStars, false));
+                        b.setNeutralButton("Send as typed", (d, w) -> {
+                            if (messageEditText == null || !TextUtils.equals(messageEditText.getText().toString(), witseOriginal)) return;
+                            witseSkipTranslateOnce = true;
+                            sendMessageInternal(notify, scheduleDate, scheduleRepeatPeriod, payStars, false);
+                        });
+                        b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+                        if (parentFragment != null) {
+                            parentFragment.showDialog(b.create());
+                        } else {
+                            b.show();
+                        }
                         return;
                     }
                     if (!result.alreadyIn(witseTo)) {

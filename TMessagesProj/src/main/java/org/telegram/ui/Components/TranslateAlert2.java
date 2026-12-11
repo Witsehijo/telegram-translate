@@ -529,12 +529,13 @@ public class TranslateAlert2 extends BottomSheet implements NotificationCenter.N
         if (done == null) return;
         // witse: DeepL / Google through WitseTranslate, old Google code path as last resort
         org.telegram.messenger.WitseTranslate.translateAsync(text, toLng, (r, err) -> {
-            if (r != null) {
-                done.run(r.text, false);
-            } else {
-                alternativeTranslateGoogle(text, fromLng, toLng, done);
-            }
+            done.run(r != null ? r.text : null, err instanceof org.telegram.messenger.WitseTranslate.TranslateFailed && ((org.telegram.messenger.WitseTranslate.TranslateFailed) err).rateLimited);
         });
+    }
+
+    /** witse: for translating a whole chat, spaced out; the error says why it failed. */
+    public static void alternativeTranslateBulk(String text, String toLng, Utilities.Callback2<String, Exception> done) {
+        org.telegram.messenger.WitseTranslate.translateBackgroundAsync(text, toLng, (r, err) -> done.run(r != null ? r.text : null, err));
     }
 
     private static void alternativeTranslateGoogle(String text, String fromLng, String toLng, Utilities.Callback2<String, Boolean> done) {
