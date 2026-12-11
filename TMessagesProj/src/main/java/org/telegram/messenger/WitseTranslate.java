@@ -163,7 +163,8 @@ public class WitseTranslate {
     // Per service: don't call it again until this time (set after it said "too many requests").
     private static final long[] cooldownUntil = new long[4];
     private static final int SVC_DEEPL = 0, SVC_GTX = 1, SVC_DICT = 2, SVC_MOBILE = 3;
-    private static final long COOLDOWN_MS = 90_000;
+    private static final long COOLDOWN_MS = 2 * 60_000L, COOLDOWN_MAX_MS = 30 * 60_000L;
+    private static final long[] cooldownStep = new long[4]; // doubles while a service keeps refusing
 
     public static void translateAsync(String text, String target, Callback callback) {
         run(foreground, false, text, target, callback);
@@ -228,6 +229,7 @@ public class WitseTranslate {
         IOException last = null;
         boolean limited = false;
         for (int attempt = 0; attempt < 2; attempt++) {
+            if (attempt == 1 && limited) break; // refused for too many requests: asking again right away only prolongs it
             if (attempt == 1) {
                 try {
                     Thread.sleep(1500);
@@ -251,11 +253,17 @@ public class WitseTranslate {
                         default: r = googleMobile(text, t); break;
                     }
                     cache.put(ck, r);
+                    cooldownStep[svc] = 0;
                     return r;
                 } catch (HttpError e) {
                     last = e;
                     if (e.isLimit() || (svc == SVC_DEEPL && e.code == 456)) { // 456 = DeepL quota used up
-                        cooldownUntil[svc] = System.currentTimeMillis() + (svc == SVC_DEEPL ? 30 * 60_000L : COOLDOWN_MS);
+                        if (svc == SVC_DEEPL) {
+                            cooldownUntil[svc] = System.currentTimeMillis() + 30 * 60_000L;
+                        } else {
+                            cooldownStep[svc] = cooldownStep[svc] == 0 ? COOLDOWN_MS : Math.min(COOLDOWN_MAX_MS, cooldownStep[svc] * 2);
+                            cooldownUntil[svc] = System.currentTimeMillis() + cooldownStep[svc];
+                        }
                         limited = true;
                     }
                 } catch (Exception e) {
