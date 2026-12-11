@@ -1205,36 +1205,44 @@ public class TranslateController extends BaseController {
                 final String method = "alternative"; // witse: translate client-side (Google / DeepL)
                 if ("alternative".equals(method) || "system".equals(method)) {
                     final String toLanguage = pendingTranslation1.language;
+                    // witse: the whole batch in one go (one request instead of one per message)
+                    final ArrayList<Integer> wIds = new ArrayList<>();
+                    final ArrayList<Utilities.Callback4<Boolean, Integer, TLRPC.TL_textWithEntities, String>> wCallbacks = new ArrayList<>();
+                    final ArrayList<String> wTexts = new ArrayList<>();
                     for (int i = 0; i < pendingTranslation1.messageIds.size(); ++i) {
-                        final int id = pendingTranslation1.messageIds.get(i);
-                        final Utilities.Callback4<Boolean, Integer, TLRPC.TL_textWithEntities, String> _callback = pendingTranslation1.callbacks.get(i);
-                        final String _text = pendingTranslation1.messageTexts.get(i).text;
-                        final String _typed = WitseTranslate.lookupOriginal(dialogId, _text);
-                        if (_typed != null) {
+                        final String typed = WitseTranslate.lookupOriginal(dialogId, pendingTranslation1.messageTexts.get(i).text);
+                        if (typed != null) { // learn: my own message, show exactly what I typed
                             final TLRPC.TL_textWithEntities typedWithEntities = new TLRPC.TL_textWithEntities();
-                            typedWithEntities.text = _typed;
-                            _callback.run(isTranscription, id, typedWithEntities, toLanguage);
+                            typedWithEntities.text = typed;
+                            pendingTranslation1.callbacks.get(i).run(isTranscription, pendingTranslation1.messageIds.get(i), typedWithEntities, toLanguage);
                             continue;
                         }
-                        TranslateAlert2.alternativeTranslateBulk(_text, toLanguage, (result, error) -> {
-                            if (result != null) {
+                        wIds.add(pendingTranslation1.messageIds.get(i));
+                        wCallbacks.add(pendingTranslation1.callbacks.get(i));
+                        wTexts.add(pendingTranslation1.messageTexts.get(i).text);
+                    }
+                    if (wTexts.isEmpty()) return;
+                    WitseTranslate.translateManyBackgroundAsync(wTexts, toLanguage, (results, error) -> {
+                        for (int i = 0; i < wIds.size(); ++i) {
+                            final int id = wIds.get(i);
+                            if (results != null) {
                                 final TLRPC.TL_textWithEntities resultWithEntities = new TLRPC.TL_textWithEntities();
-                                resultWithEntities.text = result;
-                                _callback.run(isTranscription, id, resultWithEntities, toLanguage);
+                                resultWithEntities.text = results.get(i).text;
+                                wCallbacks.get(i).run(isTranscription, id, resultWithEntities, toLanguage);
                             } else {
-                                // witse: keep the chat's translation on (the message stays as it is) and don't ask again for a
-                                // few minutes: retrying at once kept Google's block going. Say why at most once a minute.
+                                // keep the chat's translation on (the message stays as it is) and don't ask again for a
+                                // few minutes: retrying at once kept Google's block going
                                 synchronized (TranslateController.this) {
                                     witseFailedUntil.put(dialogId + "_" + id + (isTranscription ? "t" : ""), System.currentTimeMillis() + 3 * 60_000L);
                                     loadingTranslations.remove(id);
                                 }
-                                if (System.currentTimeMillis() - witseLastFailNotice > 60_000) {
-                                    witseLastFailNotice = System.currentTimeMillis();
-                                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, "Couldn't translate some messages. " + WitseTranslate.describe(error));
-                                }
                             }
-                        });
-                    }
+                        }
+                        if (results == null && System.currentTimeMillis() - witseLastFailNotice > 60_000) {
+                            witseLastFailNotice = System.currentTimeMillis();
+                            NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, "Couldn't translate some messages. " + WitseTranslate.describe(error));
+                        }
+                    });
                     return;
                 }/* else if ("system".equals(method)) {
                     final String toLanguage = pendingTranslation1.language;
