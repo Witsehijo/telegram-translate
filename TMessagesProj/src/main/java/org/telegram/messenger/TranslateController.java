@@ -1212,14 +1212,18 @@ public class TranslateController extends BaseController {
                             _callback.run(isTranscription, id, typedWithEntities, toLanguage);
                             continue;
                         }
-                        TranslateAlert2.alternativeTranslate(_text, null, toLanguage, (result, rateLimit) -> {
+                        TranslateAlert2.alternativeTranslateBulk(_text, toLanguage, (result, error) -> {
                             if (result != null) {
                                 final TLRPC.TL_textWithEntities resultWithEntities = new TLRPC.TL_textWithEntities();
                                 resultWithEntities.text = result;
                                 _callback.run(isTranscription, id, resultWithEntities, toLanguage);
                             } else {
-                                toggleTranslatingDialog(dialogId, false);
-                                NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, getString(rateLimit ? R.string.TranslationFailedAlert1 : R.string.TranslationFailedAlert2));
+                                // witse: keep the chat's translation on (the message stays as it is), say why at most once a minute
+                                _callback.run(isTranscription, id, null, toLanguage);
+                                if (System.currentTimeMillis() - witseLastFailNotice > 60_000) {
+                                    witseLastFailNotice = System.currentTimeMillis();
+                                    NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, "Couldn't translate some messages. " + WitseTranslate.describe(error));
+                                }
                             }
                         });
                     }
@@ -1875,6 +1879,8 @@ public class TranslateController extends BaseController {
     private void clearAllKeptReplyMessages(long dialogId) {
         keptReplyMessageObjects.remove(dialogId);
     }
+
+    private static long witseLastFailNotice;
 
     private boolean isLanguageRestricted(String lng) {
         if (true) { // witse
