@@ -39,7 +39,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
     private static final int ID_WALLPAPER = 10, ID_THEMES = 11, ID_NIGHT = 12;
     private static final int ID_COMPACT = 20, ID_BIG_EMOJI = 21, ID_BOLD_FONT = 22, ID_SECONDS = 23;
     private static final int ID_HIDE_STORIES = 30, ID_HIDE_PREMIUM = 31, ID_HIDE_PHONE = 32;
-    private static final int ID_DEEPL = 40, ID_VOICE_LANG = 41;
+    private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44;
     private static final int ID_RESET = 50;
 
     private static final int[] PALETTE = {
@@ -118,10 +118,20 @@ public class TransGramSettingsActivity extends UniversalFragment {
         items.add(UItem.asShadow("Handy for screenshots. Some changes show after you go back to the chat list."));
 
         items.add(UItem.asHeader("Translation"));
-        items.add(UItem.asButton(ID_DEEPL, R.drawable.msg_translate, "DeepL API key", WitseTranslate.hasDeepL() ? "Set" : "Not set — using Google"));
+        final int primary = WitseTranslate.getPrimary();
+        items.add(UItem.asButton(ID_PRIMARY, R.drawable.msg_translate, "Main translator", primary < 0 ? "Automatic" : WitseTranslate.serviceName(primary)));
+        int on = 0, total = 0;
+        for (int svc : WitseTranslate.defaultOrder()) {
+            if (svc == primary) continue;
+            total++;
+            if (WitseTranslate.isUsable(svc)) on++;
+        }
+        items.add(UItem.asButton(ID_FALLBACKS, R.drawable.msg_translate, "Fallback translators", on + " of " + total + " on"));
+        items.add(UItem.asButton(ID_SETUP, R.drawable.msg_translate, "Keys & servers"));
+        items.add(UItem.asButton(ID_TEST, R.drawable.msg_translate, "Test all translators"));
         final String voiceLang = WitseTranslate.getVoiceLang();
         items.add(UItem.asButton(ID_VOICE_LANG, R.drawable.msg_translate, "Voice message text also in", voiceLang == null ? "Off" : WitseTranslate.languageName(voiceLang)));
-        items.add(UItem.asShadow("While you record a voice message, the live text of what you say is also shown in this language. Per chat: ⋮ → Translate my messages…"));
+        items.add(UItem.asShadow("The main translator is tried first; when it refuses or fails, the fallbacks take over in order (free ones before AI, offline last). One that refuses is skipped for a while. Voice: while you record, the live text is also shown in the language above. Per chat: ⋮ → Translate my messages…"));
 
         items.add(UItem.asButton(ID_RESET, "Reset TransGram personalization").red());
         items.add(UItem.asShadow(null));
@@ -168,9 +178,10 @@ public class TransGramSettingsActivity extends UniversalFragment {
             case ID_HIDE_PHONE:
                 WitseUI.setBool("hide_phone", !WitseUI.hidePhone());
                 break;
-            case ID_DEEPL:
-                WitseTranslate.showDeepLKeyDialog(this);
-                break;
+            case ID_PRIMARY: pickPrimary(); return;
+            case ID_FALLBACKS: pickFallbacks(); return;
+            case ID_SETUP: pickSetup(null); return;
+            case ID_TEST: testAll(); return;
             case ID_VOICE_LANG:
                 pickVoiceLanguage();
                 return;
@@ -192,6 +203,214 @@ public class TransGramSettingsActivity extends UniversalFragment {
     public void onResume() {
         super.onResume();
         if (listView != null) listView.adapter.update(false); // DeepL key may have changed
+    }
+
+    // ---- translators ----
+
+    private void refresh() {
+        if (listView != null) listView.adapter.update(true);
+    }
+
+    private void pickPrimary() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final int current = WitseTranslate.getPrimary();
+        final int[] order = WitseTranslate.defaultOrder();
+        final ArrayList<CharSequence> labels = new ArrayList<>();
+        labels.add((current < 0 ? "✓ " : "") + "Automatic — best that's set up");
+        for (int svc : order) {
+            labels.add((svc == current ? "✓ " : "") + WitseTranslate.serviceName(svc) + (WitseTranslate.isConfigured(svc) ? "" : "  (needs setup)"));
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle("Main translator");
+        b.setMessage("Free, no key: the Google ones, Microsoft (Edge), Lingva and offline on this phone. With your own key: DeepL, Microsoft Azure, Google Cloud and AI models (OpenAI, Claude, Gemini…). LibreTranslate: your own server.");
+        b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
+            if (which == 0) {
+                WitseTranslate.setPrimary(-1);
+                refresh();
+                return;
+            }
+            final int svc = order[which - 1];
+            if (WitseTranslate.isConfigured(svc)) {
+                WitseTranslate.setPrimary(svc);
+                refresh();
+            } else {
+                setup(svc, () -> {
+                    if (WitseTranslate.isConfigured(svc)) WitseTranslate.setPrimary(svc);
+                    refresh();
+                });
+            }
+        });
+        showDialog(b.create());
+    }
+
+    private void pickFallbacks() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final int primary = WitseTranslate.getPrimary();
+        final ArrayList<Integer> svcs = new ArrayList<>();
+        final ArrayList<CharSequence> labels = new ArrayList<>();
+        for (int svc : WitseTranslate.defaultOrder()) {
+            if (svc == primary) continue;
+            svcs.add(svc);
+            String state = !WitseTranslate.isConfigured(svc) ? "○ " : WitseTranslate.isEnabled(svc) ? "✓ " : "✗ ";
+            labels.add(state + WitseTranslate.serviceName(svc) + (WitseTranslate.isConfigured(svc) ? "" : "  (tap to set up)"));
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle("Fallback translators");
+        b.setMessage("Tried in this order when the main one fails. Tap to switch one on (✓) or off (✗).");
+        b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
+            final int svc = svcs.get(which);
+            if (!WitseTranslate.isConfigured(svc)) {
+                setup(svc, () -> {
+                    WitseTranslate.setEnabled(svc, true);
+                    refresh();
+                    pickFallbacks();
+                });
+                return;
+            }
+            WitseTranslate.setEnabled(svc, !WitseTranslate.isEnabled(svc));
+            refresh();
+            pickFallbacks();
+        });
+        b.setPositiveButton("Done", null);
+        showDialog(b.create());
+    }
+
+    private static final int[] SETUP_SVCS = {
+        WitseTranslate.SVC_DEEPL, WitseTranslate.SVC_AZURE, WitseTranslate.SVC_GCLOUD,
+        WitseTranslate.SVC_AI, WitseTranslate.SVC_LIBRE, WitseTranslate.SVC_LINGVA
+    };
+
+    private void pickSetup(Runnable after) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final ArrayList<CharSequence> labels = new ArrayList<>();
+        for (int svc : SETUP_SVCS) {
+            labels.add(WitseTranslate.serviceName(svc) + (WitseTranslate.isConfigured(svc) ? "  ✓ set up" : ""));
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle("Keys & servers");
+        b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> setup(SETUP_SVCS[which], this::refresh));
+        showDialog(b.create());
+    }
+
+    private void setup(int svc, Runnable after) {
+        switch (svc) {
+            case WitseTranslate.SVC_DEEPL:
+                fields("DeepL", "Free key at deepl.com/pro-api (ends in :fx). 500,000 characters a month.",
+                    new String[] {"deepl_key"}, new String[] {"API key"}, after);
+                break;
+            case WitseTranslate.SVC_AZURE:
+                fields("Microsoft Azure Translator", "Create a free (F0) Translator resource at portal.azure.com, then copy Key 1 and its region.",
+                    new String[] {"azure_key", "azure_region"}, new String[] {"Key", "Region, e.g. westeurope (empty if global)"}, after);
+                break;
+            case WitseTranslate.SVC_GCLOUD:
+                fields("Google Cloud Translation", "API key from console.cloud.google.com with the Cloud Translation API enabled.",
+                    new String[] {"gcloud_key"}, new String[] {"API key"}, after);
+                break;
+            case WitseTranslate.SVC_LIBRE:
+                fields("LibreTranslate", "The address of a LibreTranslate server, for example one you run in Docker on your NAS (https://…:5000). Key only if the server asks for one.",
+                    new String[] {"libre_url", "libre_key"}, new String[] {"Server, e.g. https://translate.example.com", "Key (optional)"}, after);
+                break;
+            case WitseTranslate.SVC_LINGVA:
+                fields("Lingva", "A Lingva server (free Google Translate front-end). Leave empty for lingva.ml.",
+                    new String[] {"lingva_url"}, new String[] {"Server, e.g. https://lingva.ml"}, after);
+                break;
+            case WitseTranslate.SVC_AI:
+                pickAiKind(after);
+                break;
+            default:
+                if (after != null) after.run();
+        }
+    }
+
+    private void pickAiKind(Runnable after) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final String current = WitseTranslate.getSetting("ai_kind");
+        final ArrayList<CharSequence> labels = new ArrayList<>();
+        for (String[] p : WitseTranslate.AI_PRESETS) labels.add((p[0].equals(current) ? "✓ " : "") + p[1]);
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle("AI model: which service?");
+        b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
+            final String[] p = WitseTranslate.AI_PRESETS[which];
+            if (!p[0].equals(current)) {
+                WitseTranslate.setSetting("ai_kind", p[0]);
+                WitseTranslate.setSetting("ai_base", p[2]);
+                WitseTranslate.setSetting("ai_model", p[3]);
+            }
+            fields(p[1], "custom".equals(p[0])
+                    ? "Any server that speaks the OpenAI chat API, e.g. Ollama on your NAS: http://nas:11434/v1 with a model like llama3.1. Key only if it needs one."
+                    : "Paste your API key. You can change the model name to any model your account has; the server address is filled in already.",
+                new String[] {"ai_key", "ai_model", "ai_base"}, new String[] {"API key", "Model name", "Server address"}, after);
+        });
+        showDialog(b.create());
+    }
+
+    private void fields(String title, String message, String[] keys, String[] hints, Runnable after) {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        final EditText[] edits = new EditText[keys.length];
+        for (int i = 0; i < keys.length; i++) {
+            EditText e = new EditText(activity);
+            e.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+            e.setSingleLine(true);
+            e.setHint(hints[i]);
+            e.setText(WitseTranslate.getSetting(keys[i]));
+            e.setTextColor(Theme.getColor(Theme.key_dialogTextBlack, getResourceProvider()));
+            e.setHintTextColor(Theme.getColor(Theme.key_dialogTextHint, getResourceProvider()));
+            box.addView(e, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 24, i == 0 ? 4 : 8, 24, 0));
+            edits[i] = e;
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle(title);
+        b.setMessage(message);
+        b.setView(box);
+        b.setPositiveButton("Save", (d, w) -> {
+            for (int i = 0; i < keys.length; i++) WitseTranslate.setSetting(keys[i], edits[i].getText().toString());
+            if (after != null) after.run();
+        });
+        b.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        showDialog(b.create());
+    }
+
+    private void testAll() {
+        Activity activity = getParentActivity();
+        if (activity == null) return;
+        final String target = WitseTranslate.getVoiceLang() != null ? WitseTranslate.getVoiceLang() : "es";
+        final String sample = "Good morning! Shall we meet at the station at six?";
+        BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Testing every translator that's set up…").show();
+        new Thread(() -> {
+            final StringBuilder sb = new StringBuilder();
+            sb.append("\"").append(sample).append("\" → ").append(WitseTranslate.languageName(target)).append("\n\n");
+            for (int svc : WitseTranslate.defaultOrder()) {
+                if (!WitseTranslate.isConfigured(svc)) continue;
+                final ArrayList<String> one = new ArrayList<>();
+                one.add(sample);
+                final long start = System.currentTimeMillis();
+                try {
+                    String r = WitseTranslate.translateWith(svc, one, target).get(0).text;
+                    sb.append("✓ ").append(WitseTranslate.serviceName(svc)).append(" (").append(System.currentTimeMillis() - start).append(" ms)")
+                        .append(WitseTranslate.isEnabled(svc) ? "" : " [off]").append("\n").append(r).append("\n\n");
+                } catch (Exception e) {
+                    sb.append("✗ ").append(WitseTranslate.serviceName(svc)).append(WitseTranslate.isEnabled(svc) ? "" : " [off]").append("\n")
+                        .append(e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()).append("\n\n");
+                }
+            }
+            WitseTranslate.resetCooldowns();
+            AndroidUtilities.runOnUIThread(() -> {
+                Activity a = getParentActivity();
+                if (a == null) return;
+                AlertDialog.Builder b = new AlertDialog.Builder(a, getResourceProvider());
+                b.setTitle("Translator test");
+                b.setMessage(sb.toString().trim());
+                b.setPositiveButton("OK", null);
+                showDialog(b.create());
+            });
+        }).start();
     }
 
     private void pickVoiceLanguage() {

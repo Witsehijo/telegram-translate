@@ -162,15 +162,108 @@ public class WitseTranslate {
     private static long lastBackgroundRequest;
     private static final long BACKGROUND_GAP_MS = 400;
 
-    private static final int SVC_DEEPL = 0, SVC_DICT = 1, SVC_MICROSOFT = 2, SVC_GTX = 3, SVC_MOBILE = 4;
-    private static final String[] SVC_NAMES = {"DeepL", "Google", "Microsoft", "Google", "Google"};
-    private static final long[] cooldownUntil = new long[5];
-    private static final long[] cooldownStep = new long[5]; // doubles while a service keeps refusing
+    // ---- the translators ----
+    // Pick a main one in Settings → TransGram; every other one that is switched on (and set up) is a fallback,
+    // tried in order. A translator that refuses (too many requests, quota, error) is skipped for a while.
+
+    public static final int SVC_DEEPL = 0, SVC_DICT = 1, SVC_MICROSOFT = 2, SVC_GTX = 3, SVC_MOBILE = 4,
+        SVC_AZURE = 5, SVC_GCLOUD = 6, SVC_AI = 7, SVC_LIBRE = 8, SVC_LINGVA = 9, SVC_DEVICE = 10;
+    public static final int SVC_COUNT = 11;
+    private static final String[] SVC_IDS = {"deepl", "google", "microsoft", "google2", "google3", "azure", "gcloud", "ai", "libre", "lingva", "device"};
+    private static final String[] SVC_NAMES = {
+        "DeepL", "Google (Chrome)", "Microsoft (Edge)", "Google (Translate API)", "Google (website)",
+        "Microsoft Azure", "Google Cloud", "AI model", "LibreTranslate", "Lingva", "On this phone (offline)"
+    };
+    private static final String[] SVC_DESCRIPTIONS = {
+        "Best quality. Free key: 500,000 characters a month",
+        "Free, no key. What the browser extension uses",
+        "Free, no key. Edge's built-in translator",
+        "Free, no key",
+        "Free, no key. The translate.google.com page",
+        "Your own key: 2 million characters a month free",
+        "Your own key: 500,000 characters a month free",
+        "Your own key: OpenAI, Claude, Gemini, OpenRouter, Groq or any compatible server",
+        "Your own or a public LibreTranslate server",
+        "Free Google proxy, no key",
+        "Never blocked, works offline. Simpler quality; downloads each language once (~30 MB)"
+    };
+    /** Fallback order (the main translator always goes first). Paid/AI ones after the free ones. */
+    private static final int[] DEFAULT_ORDER = {SVC_DEEPL, SVC_AZURE, SVC_GCLOUD, SVC_DICT, SVC_MICROSOFT, SVC_GTX, SVC_MOBILE, SVC_LIBRE, SVC_LINGVA, SVC_AI, SVC_DEVICE};
+
+    public static String serviceName(int svc) { return SVC_NAMES[svc]; }
+    public static String serviceDescription(int svc) { return SVC_DESCRIPTIONS[svc]; }
+    public static int[] defaultOrder() { return DEFAULT_ORDER.clone(); }
+
+    /** -1 = automatic */
+    public static int getPrimary() {
+        String id = prefs().getString("primary", "auto");
+        for (int i = 0; i < SVC_COUNT; i++) if (SVC_IDS[i].equals(id)) return i;
+        return -1;
+    }
+
+    public static void setPrimary(int svc) {
+        prefs().edit().putString("primary", svc < 0 ? "auto" : SVC_IDS[svc]).apply();
+        if (svc >= 0) setEnabled(svc, true);
+    }
+
+    public static boolean isEnabled(int svc) {
+        return prefs().getBoolean("on_" + SVC_IDS[svc], true);
+    }
+
+    public static void setEnabled(int svc, boolean on) {
+        prefs().edit().putBoolean("on_" + SVC_IDS[svc], on).apply();
+    }
+
+    public static String getSetting(String key) {
+        return prefs().getString(key, "");
+    }
+
+    public static void setSetting(String key, String value) {
+        prefs().edit().putString(key, value == null ? "" : value.trim()).apply();
+        resetCooldowns();
+    }
+
+    /** Has what it needs (a key, a server address). */
+    public static boolean isConfigured(int svc) {
+        switch (svc) {
+            case SVC_DEEPL: return hasDeepL();
+            case SVC_AZURE: return !TextUtils.isEmpty(getSetting("azure_key"));
+            case SVC_GCLOUD: return !TextUtils.isEmpty(getSetting("gcloud_key"));
+            case SVC_AI: return !TextUtils.isEmpty(getSetting("ai_model")) && (!TextUtils.isEmpty(getSetting("ai_key")) || "custom".equals(getSetting("ai_kind")));
+            case SVC_LIBRE: return !TextUtils.isEmpty(getSetting("libre_url"));
+            default: return true;
+        }
+    }
+
+    public static boolean isUsable(int svc) {
+        return isConfigured(svc) && isEnabled(svc);
+    }
 
     private static int[] order() {
-        return hasDeepL()
-            ? new int[] {SVC_DEEPL, SVC_DICT, SVC_MICROSOFT, SVC_GTX, SVC_MOBILE}
-            : new int[] {SVC_DICT, SVC_MICROSOFT, SVC_GTX, SVC_MOBILE};
+        ArrayList<Integer> list = new ArrayList<>();
+        int primary = getPrimary();
+        if (primary >= 0 && isConfigured(primary)) list.add(primary);
+        for (int svc : DEFAULT_ORDER) {
+            if (svc != primary && isUsable(svc)) list.add(svc);
+        }
+        if (list.isEmpty()) { // everything switched off: the free ones anyway
+            list.add(SVC_DICT);
+            list.add(SVC_MICROSOFT);
+            list.add(SVC_GTX);
+        }
+        int[] out = new int[list.size()];
+        for (int i = 0; i < out.length; i++) out[i] = list.get(i);
+        return out;
+    }
+
+    private static final long[] cooldownUntil = new long[SVC_COUNT];
+    private static final long[] cooldownStep = new long[SVC_COUNT]; // doubles while a service keeps refusing
+
+    public static void resetCooldowns() {
+        for (int i = 0; i < SVC_COUNT; i++) {
+            cooldownUntil[i] = 0;
+            cooldownStep[i] = 0;
+        }
     }
 
     private static void coolDown(int svc, Exception e) {
@@ -182,6 +275,8 @@ public class WitseTranslate {
             } else if (code == 429 || code == 403) {
                 cooldownStep[svc] = cooldownStep[svc] == 0 ? 90_000L : Math.min(30 * 60_000L, cooldownStep[svc] * 2);
                 ms = cooldownStep[svc];
+            } else if (code == 401) { // wrong key
+                ms = 10 * 60_000L;
             } else if (code >= 500) {
                 ms = 30_000L;
             } else {
@@ -189,10 +284,42 @@ public class WitseTranslate {
             }
         } else if (e instanceof java.net.UnknownHostException) {
             return; // offline: nothing to do with this service
+        } else if (e instanceof UnsupportedLanguage) {
+            return;
         } else {
             ms = 15_000L;
         }
         cooldownUntil[svc] = System.currentTimeMillis() + ms;
+    }
+
+    /** This translator can't do this language (not an error of the translator). */
+    public static class UnsupportedLanguage extends IOException {
+        UnsupportedLanguage(String service) {
+            super(service + " doesn't support this language");
+        }
+    }
+
+    /** One translator, no fallback (also used by "Test translators"). */
+    public static ArrayList<Result> translateWith(int svc, ArrayList<String> todo, String t) throws Exception {
+        ArrayList<Result> done;
+        switch (svc) {
+            case SVC_DEEPL:
+                if (deeplTarget(t) == null) throw new UnsupportedLanguage("DeepL");
+                done = deepl(todo, t, getDeepLKey());
+                break;
+            case SVC_DICT: done = googleDict(todo, t); break;
+            case SVC_MICROSOFT: done = microsoft(todo, t); break;
+            case SVC_GTX: done = eachOf(todo, t, SVC_GTX); break;
+            case SVC_MOBILE: done = eachOf(todo, t, SVC_MOBILE); break;
+            case SVC_AZURE: done = azure(todo, t); break;
+            case SVC_GCLOUD: done = googleCloud(todo, t); break;
+            case SVC_AI: done = ai(todo, t); break;
+            case SVC_LIBRE: done = libre(todo, t); break;
+            case SVC_LINGVA: done = eachOf(todo, t, SVC_LINGVA); break;
+            default: done = WitseOnDevice.translate(todo, t); break;
+        }
+        if (done == null || done.size() != todo.size()) throw new IOException("Got " + (done == null ? 0 : done.size()) + " translations for " + todo.size() + " texts");
+        return done;
     }
 
     // ---- cache (memory + disk, like the extension's) ----
@@ -346,39 +473,30 @@ public class WitseTranslate {
         for (int i : missing) todo.add(texts.get(i));
 
         Exception last = null;
-        boolean waiting = false;
+        boolean waiting = false, offline = false;
         ArrayList<Result> done = null;
         for (int svc : order()) {
+            if (offline && svc != SVC_DEVICE) continue; // no internet: only the phone itself can still translate
             if (System.currentTimeMillis() < cooldownUntil[svc]) {
                 waiting = true;
                 continue;
             }
             try {
-                switch (svc) {
-                    case SVC_DEEPL:
-                        if (deeplTarget(t) == null) continue;
-                        done = deepl(todo, t, getDeepLKey());
-                        break;
-                    case SVC_DICT: done = googleDict(todo, t); break;
-                    case SVC_MICROSOFT: done = microsoft(todo, t); break;
-                    case SVC_GTX: done = eachOf(todo, t, SVC_GTX); break;
-                    default: done = eachOf(todo, t, SVC_MOBILE); break;
-                }
-                if (done.size() != todo.size()) throw new IOException("Got " + done.size() + " translations for " + todo.size() + " texts");
+                done = translateWith(svc, todo, t);
                 cooldownStep[svc] = 0;
                 break;
             } catch (Exception e) {
                 done = null;
-                last = e;
+                if (!(e instanceof UnsupportedLanguage) || last == null) last = e;
                 coolDown(svc, e);
-                if (e instanceof java.net.UnknownHostException) break; // offline
+                if (e instanceof java.net.UnknownHostException) offline = true;
             }
         }
         if (done == null) {
             if (last instanceof java.net.UnknownHostException || last instanceof java.net.SocketTimeoutException) throw (IOException) last;
             boolean limited = waiting || last instanceof HttpError && (((HttpError) last).code == 429 || ((HttpError) last).code == 403);
             if (limited) {
-                throw new TranslateFailed("The translation services are busy (too many requests in a short time). Trying again in a minute or two" + (hasDeepL() ? "." : ". A free DeepL key in Settings → TransGram avoids this."), true, last);
+                throw new TranslateFailed("The translation services are busy (too many requests in a short time). Trying again in a minute or two" + (hasDeepL() ? "." : ". Add a key-based translator in Settings → TransGram to avoid this."), true, last);
             }
             throw new TranslateFailed("The translation service didn't answer" + (last != null && last.getMessage() != null ? " (" + last.getMessage() + ")" : "") + ".", false, last);
         }
@@ -392,7 +510,7 @@ public class WitseTranslate {
 
     private static ArrayList<Result> eachOf(ArrayList<String> texts, String t, int svc) throws Exception {
         ArrayList<Result> out = new ArrayList<>();
-        for (String s : texts) out.add(svc == SVC_GTX ? googleGtx(s, t) : googleMobile(s, t));
+        for (String s : texts) out.add(svc == SVC_GTX ? googleGtx(s, t) : svc == SVC_LINGVA ? lingva(s, t) : googleMobile(s, t));
         return out;
     }
 
@@ -588,6 +706,168 @@ public class WitseTranslate {
         String out = android.text.Html.fromHtml(m.group(1)).toString().trim();
         if (out.isEmpty()) throw new IOException("Empty translation");
         return new Result(out, "", "Google");
+    }
+
+    private static String trimSlash(String url) {
+        url = url.trim();
+        while (url.endsWith("/")) url = url.substring(0, url.length() - 1);
+        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "https://" + url;
+        return url;
+    }
+
+    /** Microsoft Azure Translator with your own key (free tier: 2M characters a month). */
+    private static ArrayList<Result> azure(ArrayList<String> texts, String target) throws Exception {
+        JSONArray payload = new JSONArray();
+        for (String t : texts) payload.put(new JSONObject().put("Text", t));
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://api.cognitive.microsofttranslator.com/translate?api-version=3.0&to=" + enc(msCode(target))).openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(10000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("Ocp-Apim-Subscription-Key", getSetting("azure_key"));
+        String region = getSetting("azure_region");
+        if (!TextUtils.isEmpty(region)) conn.setRequestProperty("Ocp-Apim-Subscription-Region", region);
+        String body;
+        try {
+            conn.getOutputStream().write(payload.toString().getBytes("UTF-8"));
+            if (conn.getResponseCode() != 200) throw new HttpError("Microsoft Azure", conn.getResponseCode());
+            body = readAll(conn);
+        } finally {
+            conn.disconnect();
+        }
+        JSONArray data = new JSONArray(body);
+        ArrayList<Result> out = new ArrayList<>();
+        for (int i = 0; i < data.length(); i++) {
+            JSONObject r = data.getJSONObject(i);
+            JSONObject det = r.optJSONObject("detectedLanguage");
+            out.add(new Result(r.getJSONArray("translations").getJSONObject(0).getString("text"), det != null ? det.optString("language", "") : "", "Microsoft Azure"));
+        }
+        return out;
+    }
+
+    /** Google Cloud Translation (Basic, v2) with your own key (500,000 characters a month free). */
+    private static ArrayList<Result> googleCloud(ArrayList<String> texts, String target) throws Exception {
+        JSONArray q = new JSONArray();
+        for (String t : texts) q.put(t);
+        JSONObject payload = new JSONObject().put("q", q).put("target", target).put("format", "text");
+        JSONObject res = new JSONObject(post("https://translation.googleapis.com/language/translate/v2?key=" + enc(getSetting("gcloud_key")),
+            "application/json", payload.toString(), null, "Google Cloud"));
+        JSONArray tr = res.getJSONObject("data").getJSONArray("translations");
+        ArrayList<Result> out = new ArrayList<>();
+        for (int i = 0; i < tr.length(); i++) {
+            JSONObject t = tr.getJSONObject(i);
+            out.add(new Result(t.getString("translatedText"), t.optString("detectedSourceLanguage", ""), "Google Cloud"));
+        }
+        return out;
+    }
+
+    /** LibreTranslate server (self-hosted, e.g. on a NAS, or a public one); key optional. */
+    private static ArrayList<Result> libre(ArrayList<String> texts, String target) throws Exception {
+        JSONArray q = new JSONArray();
+        for (String t : texts) q.put(t);
+        JSONObject payload = new JSONObject().put("q", q).put("source", "auto").put("target", target.startsWith("zh") ? (target.equals("zh-TW") ? "zt" : "zh") : target).put("format", "text");
+        String key = getSetting("libre_key");
+        if (!TextUtils.isEmpty(key)) payload.put("api_key", key);
+        JSONObject res = new JSONObject(post(trimSlash(getSetting("libre_url")) + "/translate", "application/json", payload.toString(), null, "LibreTranslate"));
+        Object tt = res.get("translatedText");
+        JSONArray det = res.optJSONArray("detectedLanguage");
+        ArrayList<Result> out = new ArrayList<>();
+        for (int i = 0; i < texts.size(); i++) {
+            String text = tt instanceof JSONArray ? ((JSONArray) tt).getString(i) : String.valueOf(tt);
+            String lang = det != null && det.optJSONObject(i) != null ? det.optJSONObject(i).optString("language", "") : "";
+            out.add(new Result(text, lang, "LibreTranslate"));
+        }
+        return out;
+    }
+
+    /** Lingva: a free front-end for Google Translate. */
+    private static Result lingva(String text, String target) throws Exception {
+        String base = getSetting("lingva_url");
+        if (TextUtils.isEmpty(base)) base = "https://lingva.ml";
+        String body = get(trimSlash(base) + "/api/v1/auto/" + enc(target) + "/" + enc(text).replace("+", "%20"));
+        JSONObject res = new JSONObject(body);
+        String tr = res.optString("translation", "");
+        if (TextUtils.isEmpty(tr)) throw new IOException("Empty translation");
+        JSONObject info = res.optJSONObject("info");
+        return new Result(tr, info != null ? info.optString("detectedSource", "") : "", "Lingva");
+    }
+
+    public static final String[][] AI_PRESETS = {
+        // kind, name, base URL, suggested model
+        {"openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
+        {"anthropic", "Claude (Anthropic)", "https://api.anthropic.com", "claude-haiku-5-5"},
+        {"gemini", "Gemini (Google AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash"},
+        {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"},
+        {"groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"},
+        {"custom", "Other / own server (OpenAI-compatible, e.g. Ollama)", "", ""},
+    };
+
+    /** An AI model translates the whole batch as a JSON array. */
+    private static ArrayList<Result> ai(ArrayList<String> texts, String target) throws Exception {
+        final String kind = getSetting("ai_kind");
+        final String model = getSetting("ai_model");
+        final String key = getSetting("ai_key");
+        String base = getSetting("ai_base");
+        if (TextUtils.isEmpty(base)) {
+            for (String[] p : AI_PRESETS) if (p[0].equals(kind)) base = p[2];
+        }
+        if (TextUtils.isEmpty(base)) throw new IOException("No server address set for the AI model");
+        base = trimSlash(base);
+        JSONArray in = new JSONArray();
+        for (String t : texts) in.put(t);
+        final String instructions = "You translate chat messages. Translate every string in the JSON array the user sends into "
+            + languageName(target) + " (" + target + "). Keep the meaning, tone, emoji and line breaks; don't explain anything. "
+            + "If a string already is in that language, return it unchanged. Reply with ONLY a JSON array of strings, same length and order.";
+        String reply;
+        if ("anthropic".equals(kind)) {
+            JSONObject payload = new JSONObject()
+                .put("model", model)
+                .put("max_tokens", 4096)
+                .put("system", instructions)
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", in.toString())));
+            HttpURLConnection conn = (HttpURLConnection) new URL(base + "/v1/messages").openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(10000);
+            conn.setReadTimeout(60000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json");
+            conn.setRequestProperty("x-api-key", key);
+            conn.setRequestProperty("anthropic-version", "2023-06-01");
+            try {
+                conn.getOutputStream().write(payload.toString().getBytes("UTF-8"));
+                if (conn.getResponseCode() != 200) throw new HttpError("Claude", conn.getResponseCode());
+                JSONObject res = new JSONObject(readAll(conn));
+                JSONArray content = res.getJSONArray("content");
+                StringBuilder sb = new StringBuilder();
+                for (int i = 0; i < content.length(); i++) {
+                    JSONObject c = content.getJSONObject(i);
+                    if ("text".equals(c.optString("type"))) sb.append(c.optString("text"));
+                }
+                reply = sb.toString();
+            } finally {
+                conn.disconnect();
+            }
+        } else {
+            JSONObject payload = new JSONObject()
+                .put("model", model)
+                .put("temperature", 0)
+                .put("messages", new JSONArray()
+                    .put(new JSONObject().put("role", "system").put("content", instructions))
+                    .put(new JSONObject().put("role", "user").put("content", in.toString())));
+            JSONObject res = new JSONObject(post(base + "/chat/completions", "application/json", payload.toString(),
+                TextUtils.isEmpty(key) ? null : "Bearer " + key, "AI model"));
+            reply = res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+        }
+        int a = reply.indexOf('['), b = reply.lastIndexOf(']');
+        if (a < 0 || b <= a) throw new IOException("The AI model didn't answer with a list");
+        JSONArray outArr = new JSONArray(reply.substring(a, b + 1));
+        if (outArr.length() != texts.size()) throw new IOException("The AI model returned " + outArr.length() + " translations for " + texts.size() + " messages");
+        ArrayList<Result> out = new ArrayList<>();
+        String name = model;
+        for (String[] p : AI_PRESETS) if (p[0].equals(kind) && !"custom".equals(kind)) name = p[1] + " · " + model;
+        for (int i = 0; i < outArr.length(); i++) out.add(new Result(outArr.getString(i), "", name));
+        return out;
     }
 
     private static ArrayList<Result> deepl(ArrayList<String> texts, String target, String key) throws Exception {
