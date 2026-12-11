@@ -137,8 +137,14 @@ public class WitseTranslate {
     public static class HttpError extends IOException {
         public final int code;
         HttpError(String service, int code) {
-            super(service + " returned " + code + (code == 429 ? " (too many requests)" : ""));
+            this(service, code, null);
+        }
+        HttpError(String service, int code, String detail) {
+            super(service + " returned " + code + (code == 429 ? " (too many requests)" : "") + (TextUtils.isEmpty(detail) ? "" : ": " + detail));
             this.code = code;
+        }
+        static HttpError of(String service, HttpURLConnection conn) throws IOException {
+            return new HttpError(service, conn.getResponseCode(), errorDetail(conn));
         }
     }
 
@@ -171,13 +177,13 @@ public class WitseTranslate {
     public static final int SVC_COUNT = 11;
     private static final String[] SVC_IDS = {"deepl", "google", "microsoft", "google2", "google3", "azure", "gcloud", "ai", "libre", "lingva", "device"};
     private static final String[] SVC_NAMES = {
-        "DeepL", "Google (Chrome)", "Microsoft (Edge)", "Google (Translate API)", "Google (website)",
+        "DeepL", "Google (Chrome)", "Microsoft (free, discontinued)", "Google (Translate API)", "Google (website)",
         "Microsoft Azure", "Google Cloud", "AI model", "LibreTranslate", "Lingva", "On this phone (offline)"
     };
     private static final String[] SVC_DESCRIPTIONS = {
         "Best quality. Free key: 500,000 characters a month",
         "Free, no key. What the browser extension uses",
-        "Free, no key. Edge's built-in translator",
+        "Microsoft shut down Edge's free translator; use Microsoft Azure instead",
         "Free, no key",
         "Free, no key. The translate.google.com page",
         "Your own key: 2 million characters a month free",
@@ -188,7 +194,7 @@ public class WitseTranslate {
         "Never blocked, works offline. Simpler quality; downloads each language once (~30 MB)"
     };
     /** Fallback order (the main translator always goes first). Paid/AI ones after the free ones. */
-    private static final int[] DEFAULT_ORDER = {SVC_DEEPL, SVC_AZURE, SVC_GCLOUD, SVC_DICT, SVC_MICROSOFT, SVC_GTX, SVC_MOBILE, SVC_LIBRE, SVC_LINGVA, SVC_AI, SVC_DEVICE};
+    private static final int[] DEFAULT_ORDER = {SVC_DEEPL, SVC_AZURE, SVC_GCLOUD, SVC_DICT, SVC_GTX, SVC_MOBILE, SVC_LIBRE, SVC_LINGVA, SVC_AI, SVC_DEVICE};
 
     public static String serviceName(int svc) { return SVC_NAMES[svc]; }
     public static String serviceDescription(int svc) { return SVC_DESCRIPTIONS[svc]; }
@@ -248,8 +254,8 @@ public class WitseTranslate {
         }
         if (list.isEmpty()) { // everything switched off: the free ones anyway
             list.add(SVC_DICT);
-            list.add(SVC_MICROSOFT);
             list.add(SVC_GTX);
+            list.add(SVC_DEVICE);
         }
         int[] out = new int[list.size()];
         for (int i = 0; i < out.length; i++) out[i] = list.get(i);
@@ -308,7 +314,7 @@ public class WitseTranslate {
                 done = deepl(todo, t, getDeepLKey());
                 break;
             case SVC_DICT: done = googleDict(todo, t); break;
-            case SVC_MICROSOFT: done = microsoft(todo, t); break;
+            case SVC_MICROSOFT: throw new IOException("Microsoft shut down Edge's free translator (it answers 404). Use Microsoft Azure with a free key instead.");
             case SVC_GTX: done = eachOf(todo, t, SVC_GTX); break;
             case SVC_MOBILE: done = eachOf(todo, t, SVC_MOBILE); break;
             case SVC_AZURE: done = azure(todo, t); break;
@@ -555,15 +561,53 @@ public class WitseTranslate {
     }
 
     private static String get(String url) throws IOException {
+        return get(url, "Google");
+    }
+
+    private static String get(String url, String service) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
         conn.setConnectTimeout(8000);
         conn.setReadTimeout(8000);
         conn.setRequestProperty("User-Agent", UA);
         try {
-            if (conn.getResponseCode() != 200) throw new HttpError("Google", conn.getResponseCode());
+            if (conn.getResponseCode() != 200) throw HttpError.of(service, conn);
             return readAll(conn);
         } finally {
             conn.disconnect();
+        }
+    }
+
+    /** The service's own explanation of an error (e.g. "model not found"), shortened. */
+    private static String errorDetail(HttpURLConnection conn) {
+        try {
+            java.io.InputStream in = conn.getErrorStream();
+            if (in == null) return null;
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0 && out.size() < 16384) out.write(buf, 0, n);
+            in.close();
+            String body = out.toString("UTF-8").trim();
+            String msg = null;
+            if (body.startsWith("{")) {
+                JSONObject j = new JSONObject(body);
+                Object e = j.opt("error");
+                if (e instanceof JSONObject) msg = ((JSONObject) e).optString("message", null);
+                else if (e instanceof String) msg = (String) e;
+                if (msg == null) msg = j.optString("message", null);
+                if (msg == null) msg = j.optString("detail", null);
+            } else if (body.startsWith("[")) {
+                JSONArray a = new JSONArray(body);
+                if (a.length() > 0 && a.get(0) instanceof JSONObject) {
+                    JSONObject e = ((JSONObject) a.get(0)).optJSONObject("error");
+                    if (e != null) msg = e.optString("message", null);
+                }
+            }
+            if (msg == null && body.length() > 0 && !body.startsWith("<")) msg = body;
+            if (msg != null && msg.length() > 160) msg = msg.substring(0, 160) + "…";
+            return msg;
+        } catch (Throwable ignore) {
+            return null;
         }
     }
 
@@ -608,7 +652,7 @@ public class WitseTranslate {
         if (auth != null) conn.setRequestProperty("Authorization", auth);
         try {
             conn.getOutputStream().write(body.getBytes("UTF-8"));
-            if (conn.getResponseCode() != 200) throw new HttpError(service, conn.getResponseCode());
+            if (conn.getResponseCode() != 200) throw HttpError.of(service, conn);
             return readAll(conn);
         } finally {
             conn.disconnect();
@@ -640,9 +684,6 @@ public class WitseTranslate {
         return out;
     }
 
-    private static String msToken;
-    private static long msTokenAt;
-
     private static String msCode(String t) {
         switch (t) {
             case "zh-CN": return "zh-Hans";
@@ -654,47 +695,6 @@ public class WitseTranslate {
         }
     }
 
-    /** The free endpoint Microsoft Edge uses for its built-in translator (as the browser extension does). */
-    private static ArrayList<Result> microsoft(ArrayList<String> texts, String target) throws Exception {
-        String token;
-        synchronized (WitseTranslate.class) {
-            if (msToken == null || System.currentTimeMillis() - msTokenAt > 8 * 60_000L) {
-                HttpURLConnection conn = (HttpURLConnection) new URL("https://edge.microsoft.com/translate/auth").openConnection();
-                conn.setConnectTimeout(8000);
-                conn.setReadTimeout(8000);
-                conn.setRequestProperty("User-Agent", UA);
-                try {
-                    if (conn.getResponseCode() != 200) throw new HttpError("Microsoft", conn.getResponseCode());
-                    msToken = readAll(conn).trim();
-                    msTokenAt = System.currentTimeMillis();
-                } finally {
-                    conn.disconnect();
-                }
-            }
-            token = msToken;
-        }
-        JSONArray payload = new JSONArray();
-        for (String t : texts) payload.put(new JSONObject().put("Text", t));
-        String body;
-        try {
-            body = post("https://api-edge.cognitive.microsofttranslator.com/translate?api-version=3.0&to=" + enc(msCode(target)),
-                "application/json", payload.toString(), "Bearer " + token, "Microsoft");
-        } catch (HttpError e) {
-            if (e.code == 401) {
-                synchronized (WitseTranslate.class) { msToken = null; }
-            }
-            throw e;
-        }
-        JSONArray data = new JSONArray(body);
-        ArrayList<Result> out = new ArrayList<>();
-        for (int i = 0; i < data.length(); i++) {
-            JSONObject r = data.getJSONObject(i);
-            String text = r.getJSONArray("translations").getJSONObject(0).getString("text");
-            JSONObject det = r.optJSONObject("detectedLanguage");
-            out.add(new Result(text, det != null ? det.optString("language", "") : "", "Microsoft"));
-        }
-        return out;
-    }
 
     /** Third Google service: the mobile web page (separate limits from the two APIs above). */
     private static Result googleMobile(String text, String target) throws Exception {
@@ -731,7 +731,7 @@ public class WitseTranslate {
         String body;
         try {
             conn.getOutputStream().write(payload.toString().getBytes("UTF-8"));
-            if (conn.getResponseCode() != 200) throw new HttpError("Microsoft Azure", conn.getResponseCode());
+            if (conn.getResponseCode() != 200) throw HttpError.of("Microsoft Azure", conn);
             body = readAll(conn);
         } finally {
             conn.disconnect();
@@ -781,16 +781,29 @@ public class WitseTranslate {
         return out;
     }
 
-    /** Lingva: a free front-end for Google Translate. */
+    private static final String[] LINGVA_SERVERS = {"https://lingva.ml", "https://lingva.lunar.icu", "https://translate.plausibility.cloud", "https://lingva.garudalinux.org"};
+    private static int lingvaIndex;
+
+    /** Lingva: a free front-end for Google Translate. Your own server if set, else the public ones in turn. */
     private static Result lingva(String text, String target) throws Exception {
-        String base = getSetting("lingva_url");
-        if (TextUtils.isEmpty(base)) base = "https://lingva.ml";
-        String body = get(trimSlash(base) + "/api/v1/auto/" + enc(target) + "/" + enc(text).replace("+", "%20"));
-        JSONObject res = new JSONObject(body);
-        String tr = res.optString("translation", "");
-        if (TextUtils.isEmpty(tr)) throw new IOException("Empty translation");
-        JSONObject info = res.optJSONObject("info");
-        return new Result(tr, info != null ? info.optString("detectedSource", "") : "", "Lingva");
+        String own = getSetting("lingva_url");
+        String[] servers = TextUtils.isEmpty(own) ? LINGVA_SERVERS : new String[] {own};
+        Exception last = null;
+        for (int k = 0; k < servers.length; k++) {
+            int i = (lingvaIndex + k) % servers.length;
+            try {
+                String body = get(trimSlash(servers[i]) + "/api/v1/auto/" + enc(target) + "/" + enc(text).replace("+", "%20"), "Lingva");
+                JSONObject res = new JSONObject(body);
+                String tr = res.optString("translation", "");
+                if (TextUtils.isEmpty(tr)) throw new IOException("Empty translation");
+                lingvaIndex = i; // keep using the one that works
+                JSONObject info = res.optJSONObject("info");
+                return new Result(tr, info != null ? info.optString("detectedSource", "") : "", "Lingva");
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last;
     }
 
     public static final String[][] AI_PRESETS = {
@@ -836,7 +849,7 @@ public class WitseTranslate {
             conn.setRequestProperty("anthropic-version", "2023-06-01");
             try {
                 conn.getOutputStream().write(payload.toString().getBytes("UTF-8"));
-                if (conn.getResponseCode() != 200) throw new HttpError("Claude", conn.getResponseCode());
+                if (conn.getResponseCode() != 200) throw HttpError.of("Claude", conn);
                 JSONObject res = new JSONObject(readAll(conn));
                 JSONArray content = res.getJSONArray("content");
                 StringBuilder sb = new StringBuilder();

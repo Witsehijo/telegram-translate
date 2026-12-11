@@ -223,7 +223,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
         }
         AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
         b.setTitle("Main translator");
-        b.setMessage("Free, no key: the Google ones, Microsoft (Edge), Lingva and offline on this phone. With your own key: DeepL, Microsoft Azure, Google Cloud and AI models (OpenAI, Claude, Gemini…). LibreTranslate: your own server.");
+        b.setMessage("Free, no key: the Google ones, Lingva and offline on this phone. With your own key: DeepL, Microsoft Azure, Google Cloud and AI models (OpenAI, Claude, Gemini…). LibreTranslate: your own server.");
         b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
             if (which == 0) {
                 WitseTranslate.setPrimary(-1);
