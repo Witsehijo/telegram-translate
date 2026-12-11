@@ -1143,6 +1143,10 @@ public class TranslateController extends BaseController {
 
         PendingTranslation pendingTranslation;
         synchronized (this) {
+            final Long witseUntil = witseFailedUntil.get(dialogId + "_" + message.getId() + (isTranscription ? "t" : ""));
+            if (witseUntil != null && witseUntil > System.currentTimeMillis()) {
+                return; // witse: failed a moment ago, wait before asking again
+            }
             ArrayList<PendingTranslation> dialogPendingTranslations = pendingTranslations.get(dialogId);
             if (dialogPendingTranslations == null) {
                 pendingTranslations.put(dialogId, dialogPendingTranslations = new ArrayList<>());
@@ -1218,8 +1222,12 @@ public class TranslateController extends BaseController {
                                 resultWithEntities.text = result;
                                 _callback.run(isTranscription, id, resultWithEntities, toLanguage);
                             } else {
-                                // witse: keep the chat's translation on (the message stays as it is), say why at most once a minute
-                                _callback.run(isTranscription, id, null, toLanguage);
+                                // witse: keep the chat's translation on (the message stays as it is) and don't ask again for a
+                                // few minutes: retrying at once kept Google's block going. Say why at most once a minute.
+                                synchronized (TranslateController.this) {
+                                    witseFailedUntil.put(dialogId + "_" + id + (isTranscription ? "t" : ""), System.currentTimeMillis() + 3 * 60_000L);
+                                    loadingTranslations.remove(id);
+                                }
                                 if (System.currentTimeMillis() - witseLastFailNotice > 60_000) {
                                     witseLastFailNotice = System.currentTimeMillis();
                                     NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.showBulletin, Bulletin.TYPE_ERROR, "Couldn't translate some messages. " + WitseTranslate.describe(error));
@@ -1881,6 +1889,7 @@ public class TranslateController extends BaseController {
     }
 
     private static long witseLastFailNotice;
+    private final HashMap<String, Long> witseFailedUntil = new HashMap<>();
 
     private boolean isLanguageRestricted(String lng) {
         if (true) { // witse
