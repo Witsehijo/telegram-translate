@@ -14,11 +14,15 @@ if adb shell ping -c 1 -W 2 8.8.8.8 >/dev/null 2>&1; then echo "::error::emulato
 
 adb install -r -g "$APK" || { echo "::error::install failed"; exit 1; }
 adb logcat -c
+# the launcher entry is an activity-alias; implicit "am start" can't resolve it, so look up the component
+COMP=$(adb shell cmd package resolve-activity --brief -c android.intent.category.LAUNCHER $PKG | tr -d '\r' | tail -1)
+echo "launcher component: $COMP"
+case "$COMP" in */*) ;; *) echo "::error::no launcher activity found"; exit 1;; esac
 
 echo "== cold starts"
 for i in 1 2 3 4 5; do
   adb shell am force-stop $PKG
-  adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $PKG | tee -a $OUT/startup.txt
+  adb shell am start -W -n "$COMP" | tee -a $OUT/startup.txt
   sleep 2
 done
 
@@ -28,14 +32,16 @@ for i in $(seq 1 10); do
   adb shell settings put system user_rotation $((i % 2))
   sleep 1
   adb shell input keyevent KEYCODE_HOME; sleep 1
-  adb shell am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p $PKG >/dev/null; sleep 1
+  adb shell am start -n "$COMP" >/dev/null; sleep 1
 done
 adb shell settings put system user_rotation 0
 
 echo "== monkey: 3 rounds x 4000 random events"
 for seed in 11 22 33; do
   adb shell monkey -p $PKG -s $seed --throttle 40 --pct-syskeys 0 --pct-appswitch 5 --ignore-security-exceptions -v 4000 > $OUT/monkey-$seed.txt 2>&1
+  echo "seed $seed: $(grep -E 'Events injected|Monkey finished|aborted' $OUT/monkey-$seed.txt | tr '\n' ' ')"
   grep -E "CRASH|ANR|Monkey aborted" $OUT/monkey-$seed.txt && fail=1
+  adb shell pidof $PKG >/dev/null || echo "app not running after seed $seed"
 done
 
 echo "== memory"

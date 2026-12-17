@@ -2,6 +2,9 @@ name: Build TransGram APK
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/scripts/**'
+      - '.github/workflows/stress.yml'
   workflow_dispatch:
 permissions:
   contents: write
