@@ -11883,6 +11883,7 @@ public class ChatActivityEnterView extends FrameLayout implements
             witseSkipTranslateOnce = false;
             if (witseTo != null && messageEditText != null && message != null && message.toString().trim().length() > 0 && !message.toString().startsWith("/")) {
                 if (witseTranslating) {
+                    android.widget.Toast.makeText(getContext(), "Still translating…", android.widget.Toast.LENGTH_SHORT).show();
                     return;
                 }
                 witseTranslating = true;

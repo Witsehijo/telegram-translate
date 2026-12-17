@@ -18,6 +18,7 @@ import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.SharedConfig;
+import org.telegram.messenger.Utilities;
 import org.telegram.messenger.WitseTranslate;
 import org.telegram.messenger.WitseUI;
 import org.telegram.ui.ActionBar.AlertDialog;
@@ -39,7 +40,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
     private static final int ID_WALLPAPER = 10, ID_THEMES = 11, ID_NIGHT = 12;
     private static final int ID_COMPACT = 20, ID_BIG_EMOJI = 21, ID_BOLD_FONT = 22, ID_SECONDS = 23;
     private static final int ID_HIDE_STORIES = 30, ID_HIDE_PREMIUM = 31, ID_HIDE_PHONE = 32;
-    private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44;
+    private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44, ID_CLEAR_CACHE = 45;
     private static final int ID_RESET = 50;
 
     private static final int[] PALETTE = {
@@ -129,6 +130,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
         items.add(UItem.asButton(ID_FALLBACKS, R.drawable.msg_translate, "Fallback translators", on + " of " + total + " on"));
         items.add(UItem.asButton(ID_SETUP, R.drawable.msg_translate, "Keys & servers"));
         items.add(UItem.asButton(ID_TEST, R.drawable.msg_translate, "Test all translators"));
+        items.add(UItem.asButton(ID_CLEAR_CACHE, R.drawable.msg_translate, "Clear saved translations"));
         final String voiceLang = WitseTranslate.getVoiceLang();
         items.add(UItem.asButton(ID_VOICE_LANG, R.drawable.msg_translate, "Voice message text also in", voiceLang == null ? "Off" : WitseTranslate.languageName(voiceLang)));
         items.add(UItem.asShadow("The main translator is tried first; when it refuses or fails, the fallbacks take over in order (free ones before AI, offline last). One that refuses is skipped for a while. Voice: while you record, the live text is also shown in the language above. Per chat: ⋮ → Translate my messages…"));
@@ -182,6 +184,13 @@ public class TransGramSettingsActivity extends UniversalFragment {
             case ID_FALLBACKS: pickFallbacks(); return;
             case ID_SETUP: pickSetup(null); return;
             case ID_TEST: testAll(); return;
+            case ID_CLEAR_CACHE:
+                Utilities.globalQueue.postRunnable(() -> {
+                    final int n = WitseTranslate.cacheSize();
+                    WitseTranslate.clearCache();
+                    AndroidUtilities.runOnUIThread(() -> BulletinFactory.of(this).createSimpleBulletin(R.raw.info, n + " saved translations deleted").show());
+                });
+                return;
             case ID_VOICE_LANG:
                 pickVoiceLanguage();
                 return;

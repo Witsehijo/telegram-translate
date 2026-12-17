@@ -81,11 +81,11 @@ public class WitseTranslate {
     }
 
     public static String getDeepLKey() {
-        return prefs().getString("deepl_key", "");
+        return getSetting("deepl_key");
     }
 
     public static void setDeepLKey(String key) {
-        prefs().edit().putString("deepl_key", key == null ? "" : key.trim()).apply();
+        setSetting("deepl_key", key);
     }
 
     /** Language the live voice text is also shown in while recording; null = off. Russian unless changed. */
@@ -203,7 +203,7 @@ public class WitseTranslate {
     /** -1 = automatic */
     public static int getPrimary() {
         String id = prefs().getString("primary", "auto");
-        for (int i = 0; i < SVC_COUNT; i++) if (SVC_IDS[i].equals(id)) return i;
+        for (int i = 0; i < SVC_COUNT; i++) if (SVC_IDS[i].equals(id)) return i == SVC_MICROSOFT ? -1 : i;
         return -1;
     }
 
@@ -220,12 +220,95 @@ public class WitseTranslate {
         prefs().edit().putBoolean("on_" + SVC_IDS[svc], on).apply();
     }
 
+    // API keys are stored encrypted with a key kept in the Android Keystore (it never leaves the phone's
+    // secure hardware), so they can't be read from a copy of the app's files. Decrypted values stay in memory.
+    private static final String[] SECRET_SETTINGS = {"deepl_key", "azure_key", "gcloud_key", "ai_key", "libre_key"};
+    private static final String SECRET_PREFIX = "enc1:";
+    private static final HashMap<String, String> secretCache = new HashMap<>();
+
+    private static boolean isSecret(String key) {
+        for (String k : SECRET_SETTINGS) if (k.equals(key)) return true;
+        return false;
+    }
+
+    private static javax.crypto.SecretKey keystoreKey() throws Exception {
+        java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        java.security.Key existing = ks.getKey("witse_secrets", null);
+        if (existing instanceof javax.crypto.SecretKey) return (javax.crypto.SecretKey) existing;
+        javax.crypto.KeyGenerator gen = javax.crypto.KeyGenerator.getInstance(android.security.keystore.KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        gen.init(new android.security.keystore.KeyGenParameterSpec.Builder("witse_secrets",
+            android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setKeySize(256)
+            .build());
+        return gen.generateKey();
+    }
+
+    private static String encrypt(String plain) throws Exception {
+        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(javax.crypto.Cipher.ENCRYPT_MODE, keystoreKey());
+        byte[] iv = c.getIV();
+        byte[] ct = c.doFinal(plain.getBytes("UTF-8"));
+        byte[] out = new byte[iv.length + ct.length];
+        System.arraycopy(iv, 0, out, 0, iv.length);
+        System.arraycopy(ct, 0, out, iv.length, ct.length);
+        return android.util.Base64.encodeToString(out, android.util.Base64.NO_WRAP);
+    }
+
+    private static String decrypt(String b64) throws Exception {
+        byte[] in = android.util.Base64.decode(b64, android.util.Base64.NO_WRAP);
+        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, keystoreKey(), new javax.crypto.spec.GCMParameterSpec(128, in, 0, 12));
+        return new String(c.doFinal(in, 12, in.length - 12), "UTF-8");
+    }
+
     public static String getSetting(String key) {
-        return prefs().getString(key, "");
+        if (!isSecret(key)) return prefs().getString(key, "");
+        synchronized (secretCache) {
+            String cached = secretCache.get(key);
+            if (cached != null) return cached;
+            String raw = prefs().getString(key, "");
+            String value;
+            if (raw.startsWith(SECRET_PREFIX)) {
+                try {
+                    value = decrypt(raw.substring(SECRET_PREFIX.length()));
+                } catch (Throwable e) {
+                    FileLog.e(e); // keystore key gone (e.g. restored to another phone): the key has to be entered again
+                    value = "";
+                }
+            } else {
+                value = raw;
+                if (!raw.isEmpty()) storeSecret(key, raw); // older version kept it readable: encrypt it now
+            }
+            secretCache.put(key, value);
+            return value;
+        }
+    }
+
+    private static void storeSecret(String key, String value) {
+        String stored = value;
+        if (!value.isEmpty()) {
+            try {
+                stored = SECRET_PREFIX + encrypt(value);
+            } catch (Throwable e) {
+                FileLog.e(e); // no usable keystore: keep it as before rather than lose it
+            }
+        }
+        prefs().edit().putString(key, stored).apply();
     }
 
     public static void setSetting(String key, String value) {
-        prefs().edit().putString(key, value == null ? "" : value.trim()).apply();
+        final String v = value == null ? "" : value.trim();
+        if (isSecret(key)) {
+            synchronized (secretCache) {
+                storeSecret(key, v);
+                secretCache.put(key, v);
+            }
+        } else {
+            prefs().edit().putString(key, v).apply();
+        }
         resetCooldowns();
     }
 
@@ -374,7 +457,7 @@ public class WitseTranslate {
         cache().put(key, r);
         if (cacheSaveScheduled) return;
         cacheSaveScheduled = true;
-        AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(WitseTranslate::saveCache), 3000);
+        AndroidUtilities.runOnUIThread(() -> Utilities.globalQueue.postRunnable(WitseTranslate::saveCache), 10000);
     }
 
     private static void saveCache() {
@@ -396,6 +479,21 @@ public class WitseTranslate {
         } catch (Throwable e) {
             FileLog.e(e);
         }
+    }
+
+    /** Forget every saved translation (memory and disk). */
+    public static void clearCache() {
+        synchronized (WitseTranslate.class) {
+            cache().clear();
+        }
+        try {
+            cacheFile().delete();
+        } catch (Throwable ignore) {}
+        resetCooldowns();
+    }
+
+    public static synchronized int cacheSize() {
+        return cache().size();
     }
 
     private static String cacheKey(String text, String target) {
@@ -755,8 +853,23 @@ public class WitseTranslate {
         JSONArray q = new JSONArray();
         for (String t : texts) q.put(t);
         JSONObject payload = new JSONObject().put("q", q).put("target", target).put("format", "text");
-        JSONObject res = new JSONObject(post("https://translation.googleapis.com/language/translate/v2?key=" + enc(getSetting("gcloud_key")),
-            "application/json", payload.toString(), null, "Google Cloud"));
+        // key in a header (not the URL), so it can't end up in logs or error messages
+        HttpURLConnection conn = (HttpURLConnection) new URL("https://translation.googleapis.com/language/translate/v2").openConnection();
+        conn.setRequestMethod("POST");
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(10000);
+        conn.setDoOutput(true);
+        conn.setRequestProperty("Content-Type", "application/json");
+        conn.setRequestProperty("X-goog-api-key", getSetting("gcloud_key"));
+        String body;
+        try {
+            conn.getOutputStream().write(payload.toString().getBytes("UTF-8"));
+            if (conn.getResponseCode() != 200) throw HttpError.of("Google Cloud", conn);
+            body = readAll(conn);
+        } finally {
+            conn.disconnect();
+        }
+        JSONObject res = new JSONObject(body);
         JSONArray tr = res.getJSONObject("data").getJSONArray("translations");
         ArrayList<Result> out = new ArrayList<>();
         for (int i = 0; i < tr.length(); i++) {

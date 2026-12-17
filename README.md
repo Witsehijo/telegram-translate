@@ -1,6 +1,6 @@
 ## TransGram — Telegram for Android with two-way translation
 
-Unofficial fork of [Telegram for Android](https://github.com/DrKLO/Telegram) (GPL v2+), for personal use.
+Unofficial fork (shown on the phone as "Telegram Unofficial") of [Telegram for Android](https://github.com/DrKLO/Telegram) (GPL v2+), for personal use.
 
 **What it adds**
 - **Their messages:** Telegram's built-in chat translation (translate bar at the top of a chat, *Translate* in the message menu, translate-to language picker) works **without Premium**. Translation runs on the phone via Google Translate, or DeepL if you add your own key.

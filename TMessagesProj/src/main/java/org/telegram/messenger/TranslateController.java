@@ -1226,6 +1226,11 @@ public class TranslateController extends BaseController {
                                 // keep the chat's translation on (the message stays as it is) and don't ask again for a
                                 // few minutes: retrying at once kept Google's block going
                                 synchronized (TranslateController.this) {
+                                    if (witseFailedUntil.size() > 500) { // don't let it grow forever
+                                        final long now = System.currentTimeMillis();
+                                        witseFailedUntil.values().removeIf(until -> until < now);
+                                        if (witseFailedUntil.size() > 500) witseFailedUntil.clear();
+                                    }
                                     witseFailedUntil.put(dialogId + "_" + id + (isTranscription ? "t" : ""), System.currentTimeMillis() + 3 * 60_000L);
                                     loadingTranslations.remove(id);
                                 }

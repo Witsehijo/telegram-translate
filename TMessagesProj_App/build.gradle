@@ -126,7 +126,8 @@ android {
         }
         afat {
             ndk {
-                abiFilters "arm64-v8a"
+                // phones: arm64; the stress test on GitHub's emulator builds with -PwitseAbi=x86_64
+                abiFilters(project.findProperty("witseAbi") ?: "arm64-v8a")
             }
             sourceSets.debug {
                 manifest.srcFile '../TMessagesProj/config/debug/AndroidManifest_SDK23.xml'
