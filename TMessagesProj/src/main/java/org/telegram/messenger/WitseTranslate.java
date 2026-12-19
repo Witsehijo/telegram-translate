@@ -1126,7 +1126,7 @@ public class WitseTranslate {
               .append("Use it to understand what short messages refer to, who is speaking, and the right gender and forms of address. ");
         }
         sb.append("If a string already is in ").append(languageName(target)).append(", return it unchanged. ")
-          .append("Reply with ONLY a JSON array of strings, same length and order as \"translate\", like [\"…\", \"…\"]: no code fences, no label, no other text.");
+          .append("Reply with ONLY a JSON array of strings, same length and order as \"translate\", like [\"…\", \"…\"] (plain strings, not objects): no code fences, no label, no other text.");
         return sb.toString();
     }
 
@@ -1313,6 +1313,7 @@ public class WitseTranslate {
                     continue;
                 }
                 if (arr.length() == 1 && arr.opt(0) instanceof JSONArray) arr = (JSONArray) arr.opt(0); // [[…]]
+                arr = unwrapItems(arr);
                 if (allStrings(arr)) {
                     if (arr.length() == expected) return arr;
                     if (best == null) best = arr;
@@ -1325,12 +1326,47 @@ public class WitseTranslate {
                 JSONObject obj = new JSONObject(r.substring(o, c + 1));
                 for (java.util.Iterator<String> it = obj.keys(); it.hasNext(); ) {
                     JSONArray arr = obj.optJSONArray(it.next());
+                    if (arr != null) arr = unwrapItems(arr);
                     if (arr != null && allStrings(arr) && arr.length() == expected) return arr;
                 }
             } catch (Exception ignore) {}
         }
         if (best != null) throw new IOException("The AI model returned " + best.length() + " translations for " + expected + " messages");
         throw new IOException("The AI model didn't answer with a list of translations");
+    }
+
+    /** [{"ru": "…"}] or ["{\"text\": \"…\"}"] → ["…"]: some models put each translation in a little object. */
+    private static JSONArray unwrapItems(JSONArray arr) {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < arr.length(); i++) {
+            Object o = arr.opt(i);
+            if (o instanceof String && ((String) o).trim().startsWith("{") && ((String) o).trim().endsWith("}")) {
+                try {
+                    o = new JSONObject(((String) o).trim());
+                } catch (Exception ignore) {}
+            }
+            if (o instanceof JSONObject) {
+                JSONObject j = (JSONObject) o;
+                String v = null;
+                for (String k : new String[] {"translation", "translated", "text", "t", "output"}) {
+                    if (j.opt(k) instanceof String) {
+                        v = j.optString(k);
+                        break;
+                    }
+                }
+                if (v == null) {
+                    for (java.util.Iterator<String> it = j.keys(); it.hasNext(); ) {
+                        Object val = j.opt(it.next());
+                        if (val instanceof String) v = (String) val; // last string value: {"original": …, "ru": …}
+                    }
+                }
+                if (v == null) return arr;
+                out.put(v);
+            } else {
+                out.put(o);
+            }
+        }
+        return out;
     }
 
     private static boolean allStrings(JSONArray arr) {
@@ -1370,7 +1406,9 @@ public class WitseTranslate {
         int dot = p.indexOf(" · ");
         if (dot > 0) p = p.substring(0, dot);
         if (p.startsWith("Claude")) p = "Claude";
-        else if (p.startsWith("Gemini")) p = "Gemini";
+        else if (p.contains("Gemini")) p = "Gemini";
+        else if (p.startsWith("Groq")) p = "Groq";
+        else if (p.startsWith("OpenAI")) p = "OpenAI";
         else if (p.equals("On this phone")) p = "offline";
         else if (p.startsWith("Other")) p = "AI";
         return p;
