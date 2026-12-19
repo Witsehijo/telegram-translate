@@ -11888,7 +11888,7 @@ public class ChatActivityEnterView extends FrameLayout implements
                 }
                 witseTranslating = true;
                 final String witseOriginal = message.toString();
-                org.telegram.messenger.WitseTranslate.translateAsync(witseOriginal, witseTo, (result, error) -> {
+                org.telegram.messenger.WitseTranslate.translateAsync(witseOriginal, witseTo, org.telegram.messenger.WitseTranslate.contextFor(dialog_id, null), (result, error) -> {
                     witseTranslating = false;
                     if (messageEditText == null || !TextUtils.equals(messageEditText.getText().toString(), witseOriginal)) {
                         return; // text was changed while translating: don't send anything

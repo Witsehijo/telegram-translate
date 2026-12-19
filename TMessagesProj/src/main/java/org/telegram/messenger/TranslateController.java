@@ -1215,7 +1215,7 @@ public class TranslateController extends BaseController {
                         wTexts.add(pendingTranslation1.messageTexts.get(i).text);
                     }
                     if (wTexts.isEmpty()) return;
-                    WitseTranslate.translateManyBackgroundAsync(wTexts, toLanguage, (results, error) -> {
+                    WitseTranslate.translateManyBackgroundAsync(wTexts, toLanguage, isTranscription ? null : WitseTranslate.contextFor(dialogId, wTexts), (results, error) -> {
                         for (int i = 0; i < wIds.size(); ++i) {
                             final int id = wIds.get(i);
                             if (results != null) {

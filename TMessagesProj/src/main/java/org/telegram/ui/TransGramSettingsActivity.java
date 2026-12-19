@@ -40,7 +40,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
     private static final int ID_WALLPAPER = 10, ID_THEMES = 11, ID_NIGHT = 12;
     private static final int ID_COMPACT = 20, ID_BIG_EMOJI = 21, ID_BOLD_FONT = 22, ID_SECONDS = 23;
     private static final int ID_HIDE_STORIES = 30, ID_HIDE_PREMIUM = 31, ID_HIDE_PHONE = 32;
-    private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44, ID_CLEAR_CACHE = 45, ID_LABELS = 46;
+    private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44, ID_CLEAR_CACHE = 45, ID_LABELS = 46, ID_AI = 47;
     private static final int ID_RESET = 50;
 
     private static final int[] PALETTE = {
@@ -124,6 +124,8 @@ public class TransGramSettingsActivity extends UniversalFragment {
         int on = 0;
         for (int svc : WitseTranslate.getOrder()) if (WitseTranslate.isUsable(svc)) on++;
         items.add(UItem.asButton(ID_FALLBACKS, R.drawable.msg_translate, "Translator order & fallbacks", on + " on" + (WitseTranslate.isDefaultOrder() ? "" : ", custom order")));
+        final boolean aiOn = WitseTranslate.isUsable(WitseTranslate.SVC_AI);
+        items.add(UItem.asButton(ID_AI, R.drawable.msg_translate, "AI translator (chat context, casual)", aiOn ? WitseTranslate.getSetting("ai_model") : "Set up, free"));
         items.add(UItem.asCheck(ID_LABELS, "Show which translator was used in each message").setChecked(WitseTranslate.showLabels()));
         items.add(UItem.asButton(ID_SETUP, R.drawable.msg_translate, "Keys & servers"));
         items.add(UItem.asButton(ID_TEST, R.drawable.msg_translate, "Test all translators"));
@@ -181,6 +183,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
                 WitseTranslate.setShowLabels(!WitseTranslate.showLabels());
                 BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Reopen a chat to see the change").show();
                 break;
+            case ID_AI: presentFragment(new WitseAiSettingsActivity()); return;
             case ID_PRIMARY: pickPrimary(); return;
             case ID_FALLBACKS: editOrder(); return;
             case ID_SETUP: pickSetup(null); return;
@@ -383,34 +386,11 @@ public class TransGramSettingsActivity extends UniversalFragment {
                     new String[] {"lingva_url"}, new String[] {"Server, e.g. https://lingva.ml"}, after);
                 break;
             case WitseTranslate.SVC_AI:
-                pickAiKind(after);
+                presentFragment(new WitseAiSettingsActivity());
                 break;
             default:
                 if (after != null) after.run();
         }
-    }
-
-    private void pickAiKind(Runnable after) {
-        Activity activity = getParentActivity();
-        if (activity == null) return;
-        final String current = WitseTranslate.getSetting("ai_kind");
-        final ArrayList<CharSequence> labels = new ArrayList<>();
-        for (String[] p : WitseTranslate.AI_PRESETS) labels.add((p[0].equals(current) ? "✓ " : "") + p[1]);
-        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
-        b.setTitle("AI model: which service?");
-        b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
-            final String[] p = WitseTranslate.AI_PRESETS[which];
-            if (!p[0].equals(current)) {
-                WitseTranslate.setSetting("ai_kind", p[0]);
-                WitseTranslate.setSetting("ai_base", p[2]);
-                WitseTranslate.setSetting("ai_model", p[3]);
-            }
-            fields(p[1], "custom".equals(p[0])
-                    ? "Any server that speaks the OpenAI chat API, e.g. Ollama on your NAS: http://nas:11434/v1 with a model like llama3.1. Key only if it needs one."
-                    : "Paste your API key. You can change the model name to any model your account has; the server address is filled in already.",
-                new String[] {"ai_key", "ai_model", "ai_base"}, new String[] {"API key", "Model name", "Server address"}, after);
-        });
-        showDialog(b.create());
     }
 
     private void fields(String title, String message, String[] keys, String[] hints, Runnable after) {

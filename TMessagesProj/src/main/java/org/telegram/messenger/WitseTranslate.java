@@ -10,6 +10,7 @@ import android.widget.FrameLayout;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.telegram.tgnet.TLRPC;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
@@ -287,7 +288,7 @@ public class WitseTranslate {
 
     private static boolean isSecret(String key) {
         for (String k : SECRET_SETTINGS) if (k.equals(key)) return true;
-        return false;
+        return key.startsWith("ai_key_"); // the AI key kept per service, so switching back and forth keeps them
     }
 
     private static javax.crypto.SecretKey keystoreKey() throws Exception {
@@ -447,6 +448,11 @@ public class WitseTranslate {
 
     /** One translator, no fallback (also used by "Test translators"). */
     public static ArrayList<Result> translateWith(int svc, ArrayList<String> todo, String t) throws Exception {
+        return translateWith(svc, todo, t, null);
+    }
+
+    /** context: recent chat lines ("Me: …", "Anna: …"), oldest first; only the AI translator uses them. */
+    public static ArrayList<Result> translateWith(int svc, ArrayList<String> todo, String t, ArrayList<String> context) throws Exception {
         ArrayList<Result> done;
         switch (svc) {
             case SVC_DEEPL:
@@ -459,7 +465,7 @@ public class WitseTranslate {
             case SVC_MOBILE: done = eachOf(todo, t, SVC_MOBILE); break;
             case SVC_AZURE: done = azure(todo, t); break;
             case SVC_GCLOUD: done = googleCloud(todo, t); break;
-            case SVC_AI: done = ai(todo, t); break;
+            case SVC_AI: done = ai(todo, t, context); break;
             case SVC_LIBRE: done = libre(todo, t); break;
             case SVC_LINGVA: done = eachOf(todo, t, SVC_LINGVA); break;
             default: done = WitseOnDevice.translate(todo, t); break;
@@ -560,24 +566,32 @@ public class WitseTranslate {
     // ---- entry points ----
 
     public static void translateAsync(String text, String target, Callback callback) {
+        translateAsync(text, target, null, callback);
+    }
+
+    public static void translateAsync(String text, String target, ArrayList<String> context, Callback callback) {
         ArrayList<String> one = new ArrayList<>();
         one.add(text);
-        runMany(foreground, false, one, target, (r, e) -> callback.run(r != null ? r.get(0) : null, e));
+        runMany(foreground, false, one, target, context, (r, e) -> callback.run(r != null ? r.get(0) : null, e));
     }
 
     /** Single message in the background lane (spaced out). */
     public static void translateBackgroundAsync(String text, String target, Callback callback) {
         ArrayList<String> one = new ArrayList<>();
         one.add(text);
-        runMany(background, true, one, target, (r, e) -> callback.run(r != null ? r.get(0) : null, e));
+        runMany(background, true, one, target, null, (r, e) -> callback.run(r != null ? r.get(0) : null, e));
     }
 
     /** Many messages (a chat screen) in as few requests as possible. */
     public static void translateManyBackgroundAsync(ArrayList<String> texts, String target, ManyCallback callback) {
-        runMany(background, true, texts, target, callback);
+        translateManyBackgroundAsync(texts, target, null, callback);
     }
 
-    private static void runMany(java.util.concurrent.ExecutorService pool, boolean spaced, ArrayList<String> texts, String target, ManyCallback callback) {
+    public static void translateManyBackgroundAsync(ArrayList<String> texts, String target, ArrayList<String> context, ManyCallback callback) {
+        runMany(background, true, texts, target, context, callback);
+    }
+
+    private static void runMany(java.util.concurrent.ExecutorService pool, boolean spaced, ArrayList<String> texts, String target, ArrayList<String> context, ManyCallback callback) {
         pool.execute(() -> {
             ArrayList<Result> r = null;
             Exception err = null;
@@ -587,7 +601,7 @@ public class WitseTranslate {
                     if (wait > 0) Thread.sleep(wait);
                     lastBackgroundRequest = System.currentTimeMillis();
                 }
-                r = translateMany(texts, target);
+                r = translateMany(texts, target, context);
             } catch (Exception e) {
                 err = e;
                 FileLog.e(e);
@@ -620,11 +634,16 @@ public class WitseTranslate {
 
     /** Blocking: translates all texts (same order). Cached ones cost nothing; the rest go in one request per service. */
     public static ArrayList<Result> translateMany(ArrayList<String> texts, String target) throws IOException {
+        return translateMany(texts, target, null);
+    }
+
+    public static ArrayList<Result> translateMany(ArrayList<String> texts, String target, ArrayList<String> context) throws IOException {
         final String t = normalize(target);
         final ArrayList<Result> results = new ArrayList<>(texts.size());
         final ArrayList<Integer> missing = new ArrayList<>();
+        final boolean skip = skipTrivial();
         for (int i = 0; i < texts.size(); i++) {
-            Result hit = cacheGet(cacheKey(texts.get(i), target));
+            Result hit = skip && isTrivial(texts.get(i)) ? new Result(texts.get(i), "", "") : cacheGet(cacheKey(texts.get(i), target));
             results.add(hit);
             if (hit == null) missing.add(i);
         }
@@ -643,7 +662,7 @@ public class WitseTranslate {
                 continue;
             }
             try {
-                done = translateWith(svc, todo, t);
+                done = translateWith(svc, todo, t, context);
                 cooldownStep[svc] = 0;
                 break;
             } catch (Exception e) {
@@ -981,17 +1000,227 @@ public class WitseTranslate {
     }
 
     public static final String[][] AI_PRESETS = {
-        // kind, name, base URL, suggested model
-        {"openai", "OpenAI", "https://api.openai.com/v1", "gpt-4o-mini"},
-        {"anthropic", "Claude (Anthropic)", "https://api.anthropic.com", "claude-haiku-5-5"},
-        {"gemini", "Gemini (Google AI Studio)", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite"},
-        {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openai/gpt-4o-mini"},
-        {"groq", "Groq", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile"},
-        {"custom", "Other / own server (OpenAI-compatible, e.g. Ollama)", "", ""},
+        // kind, name, base URL, suggested model, where to get a key, free?
+        {"gemini", "Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-3.5-flash-lite", "https://aistudio.google.com/apikey", "free"},
+        {"groq", "Groq (Llama, GPT-OSS)", "https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "https://console.groq.com/keys", "free"},
+        {"openrouter", "OpenRouter", "https://openrouter.ai/api/v1", "openrouter/free", "https://openrouter.ai/keys", "free"},
+        {"openai", "OpenAI (ChatGPT)", "https://api.openai.com/v1", "gpt-4o-mini", "https://platform.openai.com/api-keys", ""},
+        {"anthropic", "Claude (Anthropic)", "https://api.anthropic.com", "claude-haiku-5-5", "https://console.anthropic.com/settings/keys", ""},
+        {"custom", "Own server (OpenAI-compatible, e.g. Ollama)", "", "", "", ""},
     };
 
-    /** An AI model translates the whole batch as a JSON array. */
-    private static ArrayList<Result> ai(ArrayList<String> texts, String target) throws Exception {
+    /** A few known-good model names per service, shown before the live list loads. */
+    public static String[] suggestedModels(String kind) {
+        switch (kind == null ? "" : kind) {
+            case "gemini": return new String[] {"gemini-3.5-flash-lite", "gemini-3.5-flash"};
+            case "groq": return new String[] {"llama-3.3-70b-versatile", "openai/gpt-oss-120b", "openai/gpt-oss-20b", "llama-3.1-8b-instant"};
+            case "openrouter": return new String[] {"openrouter/free"};
+            case "openai": return new String[] {"gpt-4o-mini", "gpt-4.1-mini"};
+            case "anthropic": return new String[] {"claude-haiku-5-5", "claude-sonnet-5-5"};
+            default: return new String[0];
+        }
+    }
+
+    public static String[] aiPreset(String kind) {
+        for (String[] p : AI_PRESETS) if (p[0].equals(kind)) return p;
+        return null;
+    }
+
+    private static String aiBase() {
+        String base = getSetting("ai_base");
+        if (TextUtils.isEmpty(base)) {
+            String[] p = aiPreset(getSetting("ai_kind"));
+            if (p != null) base = p[2];
+        }
+        return TextUtils.isEmpty(base) ? "" : trimSlash(base);
+    }
+
+    /** Blocking: the models this key can use, read from the service itself (so new models show up by themselves). */
+    public static ArrayList<String> listAiModels() throws Exception {
+        final String kind = getSetting("ai_kind");
+        final String key = getSetting("ai_key");
+        final String base = aiBase();
+        if (TextUtils.isEmpty(base)) throw new IOException("No server address set");
+        HttpURLConnection conn = (HttpURLConnection) new URL(base + ("anthropic".equals(kind) ? "/v1/models" : "/models")).openConnection();
+        conn.setConnectTimeout(8000);
+        conn.setReadTimeout(15000);
+        if ("anthropic".equals(kind)) {
+            conn.setRequestProperty("x-api-key", key);
+            conn.setRequestProperty("anthropic-version", "2023-06-01");
+        } else if (!TextUtils.isEmpty(key)) {
+            conn.setRequestProperty("Authorization", "Bearer " + key);
+        }
+        String body;
+        try {
+            if (conn.getResponseCode() != 200) throw HttpError.of("AI model", conn);
+            body = readAll(conn);
+        } finally {
+            conn.disconnect();
+        }
+        JSONArray data = new JSONObject(body).getJSONArray("data");
+        ArrayList<String> out = new ArrayList<>();
+        for (int i = 0; i < data.length(); i++) {
+            String id = data.getJSONObject(i).optString("id", "");
+            if (id.startsWith("models/")) id = id.substring(7);
+            String l = id.toLowerCase();
+            if (id.isEmpty() || l.contains("embed") || l.contains("tts") || l.contains("whisper") || l.contains("image") || l.contains("vision-only")
+                || l.contains("guard") || l.contains("audio") || l.contains("veo") || l.contains("imagen") || l.contains("aqa")) continue;
+            if ("openrouter".equals(kind) && !id.endsWith(":free") && !id.equals("openrouter/free")) continue; // only the free ones
+            if ("gemini".equals(kind) && !l.startsWith("gemini") && !l.startsWith("gemma")) continue;
+            if (!out.contains(id)) out.add(id);
+        }
+        java.util.Collections.sort(out);
+        if ("openrouter".equals(kind) && !out.contains("openrouter/free")) out.add(0, "openrouter/free");
+        return out;
+    }
+
+    // ---- AI translator style ----
+
+    public static final String[] AI_STYLES = {"casual", "match", "polite"};
+    public static final String[] AI_STYLE_NAMES = {"Casual texting", "Match the original", "Polite"};
+
+    public static String getAiStyle() {
+        String s = getSetting("ai_style");
+        return TextUtils.isEmpty(s) ? "casual" : s;
+    }
+
+    public static String aiStyleName(String style) {
+        for (int i = 0; i < AI_STYLES.length; i++) if (AI_STYLES[i].equals(style)) return AI_STYLE_NAMES[i];
+        return AI_STYLE_NAMES[0];
+    }
+
+    /** How many earlier messages of the chat go along as context (0 = none). */
+    public static int getAiContext() {
+        try {
+            String v = getSetting("ai_context");
+            return TextUtils.isEmpty(v) ? 10 : Math.max(0, Math.min(30, Integer.parseInt(v)));
+        } catch (Exception e) {
+            return 10;
+        }
+    }
+
+    public static void setAiContext(int n) {
+        setSetting("ai_context", String.valueOf(n));
+    }
+
+    static String aiInstructions(String target, boolean withContext) {
+        final String lang = languageName(target) + " (" + target + ")";
+        final String style = getAiStyle();
+        StringBuilder sb = new StringBuilder();
+        sb.append("You translate messages in a private chat (texting between friends, family or a partner). ");
+        sb.append("Translate every string in \"translate\" into ").append(lang).append(". ");
+        if ("polite".equals(style)) {
+            sb.append("Use a friendly but polite register. ");
+        } else if ("match".equals(style)) {
+            sb.append("Keep exactly the register of the original: casual stays casual, formal stays formal. ");
+        } else {
+            sb.append("Write it the way a native speaker of that language would text it: casual, natural and short, never stiff or formal. ")
+              .append("Use the informal 'you' (tu/du/jij/ты…), everyday words and common chat abbreviations where a native would. ");
+        }
+        sb.append("Keep the meaning, tone, humour, slang, swearing, emoji, line breaks and punctuation style (no capital letters or full stop added if the original has none). ")
+          .append("Translate idioms and slang by meaning, not word for word. Very short messages (\"wyd\", \"omw\", \"np\", \"ngl\") get the natural short equivalent. ")
+          .append("Don't translate names, links or @usernames. Don't add explanations, quotes or notes. ");
+        if (withContext) {
+            sb.append("\"recent_chat\" holds the last messages of this chat, oldest first, for context only (don't translate them): ")
+              .append("lines starting with \"Me:\" were written by the phone's owner, the others by the person named. ")
+              .append("Use it to understand what short messages refer to, who is speaking, and the right gender and forms of address. ");
+        }
+        sb.append("If a string already is in ").append(languageName(target)).append(", return it unchanged. ")
+          .append("Reply with ONLY a JSON array of strings, same length and order as \"translate\".");
+        return sb.toString();
+    }
+
+    // ---- messages not worth a request ----
+
+    public static boolean skipTrivial() {
+        return prefs().getBoolean("skip_trivial", true);
+    }
+
+    public static void setSkipTrivial(boolean on) {
+        prefs().edit().putBoolean("skip_trivial", on).apply();
+    }
+
+    private static final java.util.HashSet<String> TRIVIAL_WORDS = new java.util.HashSet<>(java.util.Arrays.asList(
+        "ok", "okay", "okk", "okkk", "k", "kk", "lol", "lmao", "lmfao", "rofl", "haha", "hahaha", "hahahaha", "hehe", "hihi",
+        "xd", "xdd", "omg", "wow", "hmm", "hm", "mm", "mhm", "ah", "oh", "uh", "ahh", "ohh", "aww", "yay", "brb", "gg", "ty", "thx", "np"
+    ));
+
+    /** Only emoji, punctuation, numbers, a link, or a word like "ok" / "lol" that means the same everywhere. */
+    public static boolean isTrivial(String text) {
+        if (text == null) return true;
+        String t = text.trim();
+        if (t.isEmpty()) return true;
+        if (t.matches("(?i)https?://\\S+")) return true;
+        StringBuilder letters = new StringBuilder();
+        for (int i = 0; i < t.length(); ) {
+            int cp = t.codePointAt(i);
+            if (Character.isLetter(cp)) letters.appendCodePoint(Character.toLowerCase(cp));
+            else if (!Character.isWhitespace(cp) && letters.length() > 0 && letters.charAt(letters.length() - 1) != ' ') letters.append(' ');
+            else if (Character.isWhitespace(cp) && letters.length() > 0 && letters.charAt(letters.length() - 1) != ' ') letters.append(' ');
+            i += Character.charCount(cp);
+        }
+        String words = letters.toString().trim();
+        if (words.isEmpty()) return true; // emoji, numbers, punctuation
+        for (String w : words.split(" ")) {
+            if (w.isEmpty()) continue;
+            String squashed = w.replaceAll("(.)\\1{2,}", "$1$1"); // "okkkkk" → "okk", "hahahaaa" stays close enough
+            if (!TRIVIAL_WORDS.contains(w) && !TRIVIAL_WORDS.contains(squashed) && !w.matches("(ha|he|hi|ja|xa){2,}h?")) return false;
+        }
+        return true;
+    }
+
+    // ---- chat context: the open chat tells us its recent messages ----
+
+    private static final HashMap<Long, java.lang.ref.WeakReference<org.telegram.ui.ChatActivity>> openChats = new HashMap<>();
+
+    /** Called by an open chat (UI thread). */
+    public static void registerChat(long dialogId, org.telegram.ui.ChatActivity chat) {
+        if (chat == null) openChats.remove(dialogId);
+        else openChats.put(dialogId, new java.lang.ref.WeakReference<>(chat));
+    }
+
+    public static void unregisterChat(long dialogId, org.telegram.ui.ChatActivity chat) {
+        java.lang.ref.WeakReference<org.telegram.ui.ChatActivity> ref = openChats.get(dialogId);
+        if (ref != null && (ref.get() == null || ref.get() == chat)) openChats.remove(dialogId);
+    }
+
+    /**
+     * UI thread. The last messages of this chat as "Me: …" / "Name: …" lines, oldest first, leaving out the
+     * texts being translated. Null when context is off, the AI translator isn't in use, or the chat isn't open.
+     */
+    public static ArrayList<String> contextFor(long dialogId, java.util.Collection<String> leaveOut) {
+        try {
+            final int max = getAiContext();
+            if (max <= 0 || !isUsable(SVC_AI)) return null;
+            java.lang.ref.WeakReference<org.telegram.ui.ChatActivity> ref = openChats.get(dialogId);
+            org.telegram.ui.ChatActivity chat = ref == null ? null : ref.get();
+            if (chat == null || chat.messages == null) return null;
+            ArrayList<String> lines = new ArrayList<>();
+            for (int i = 0; i < chat.messages.size() && lines.size() < max; i++) { // newest first
+                MessageObject m = chat.messages.get(i);
+                if (m == null || m.messageOwner == null || TextUtils.isEmpty(m.messageOwner.message)) continue;
+                String text = m.messageOwner.message;
+                if (leaveOut != null && leaveOut.contains(text)) continue;
+                if (text.length() > 300) text = text.substring(0, 300) + "…";
+                String who;
+                if (m.isOutOwner()) {
+                    who = "Me";
+                } else {
+                    TLRPC.User u = MessagesController.getInstance(m.currentAccount).getUser(m.getSenderId());
+                    who = u != null && !TextUtils.isEmpty(u.first_name) ? u.first_name : "Them";
+                }
+                lines.add(who + ": " + text.replace('\n', ' '));
+            }
+            java.util.Collections.reverse(lines);
+            return lines.isEmpty() ? null : lines;
+        } catch (Throwable e) {
+            FileLog.e(e);
+            return null;
+        }
+    }
+
+    /** An AI model translates the whole batch as a JSON array, with the recent chat as context. */
+    private static ArrayList<Result> ai(ArrayList<String> texts, String target, ArrayList<String> context) throws Exception {
         final String kind = getSetting("ai_kind");
         String model = getSetting("ai_model");
         if ("gemini".equals(kind) && model.startsWith("gemini-2.")) {
@@ -1000,24 +1229,26 @@ public class WitseTranslate {
             setSetting("ai_model", model);
         }
         final String key = getSetting("ai_key");
-        String base = getSetting("ai_base");
-        if (TextUtils.isEmpty(base)) {
-            for (String[] p : AI_PRESETS) if (p[0].equals(kind)) base = p[2];
-        }
+        String base = aiBase();
         if (TextUtils.isEmpty(base)) throw new IOException("No server address set for the AI model");
-        base = trimSlash(base);
         JSONArray in = new JSONArray();
         for (String t : texts) in.put(t);
-        final String instructions = "You translate chat messages. Translate every string in the JSON array the user sends into "
-            + languageName(target) + " (" + target + "). Keep the meaning, tone, emoji and line breaks; don't explain anything. "
-            + "If a string already is in that language, return it unchanged. Reply with ONLY a JSON array of strings, same length and order.";
+        final String instructions = aiInstructions(target, context != null && !context.isEmpty());
+        final String userContent;
+        if (context != null && !context.isEmpty()) {
+            JSONArray chat = new JSONArray();
+            for (String c : context) chat.put(c);
+            userContent = new JSONObject().put("recent_chat", chat).put("translate", in).toString();
+        } else {
+            userContent = new JSONObject().put("translate", in).toString();
+        }
         String reply;
         if ("anthropic".equals(kind)) {
             JSONObject payload = new JSONObject()
                 .put("model", model)
                 .put("max_tokens", 4096)
                 .put("system", instructions)
-                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", in.toString())));
+                .put("messages", new JSONArray().put(new JSONObject().put("role", "user").put("content", userContent)));
             HttpURLConnection conn = (HttpURLConnection) new URL(base + "/v1/messages").openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(10000);
@@ -1045,7 +1276,7 @@ public class WitseTranslate {
                 .put("model", model)
                 .put("messages", new JSONArray()
                     .put(new JSONObject().put("role", "system").put("content", instructions))
-                    .put(new JSONObject().put("role", "user").put("content", in.toString())));
+                    .put(new JSONObject().put("role", "user").put("content", userContent)));
             if ("gemini".equals(kind)) {
                 payload.put("reasoning_effort", "low"); // Gemini 3 always "thinks" first; keep that short for chat messages
             } else {
@@ -1056,6 +1287,7 @@ public class WitseTranslate {
                 TextUtils.isEmpty(key) ? null : "Bearer " + key, "AI model", 60000));
             reply = res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
         }
+        reply = reply.replaceAll("(?s)<think>.*?</think>", ""); // some open models write their reasoning first
         int a = reply.indexOf('['), b = reply.lastIndexOf(']');
         if (a < 0 || b <= a) throw new IOException("The AI model didn't answer with a list");
         JSONArray outArr = new JSONArray(reply.substring(a, b + 1));
@@ -1063,6 +1295,7 @@ public class WitseTranslate {
         ArrayList<Result> out = new ArrayList<>();
         String name = model;
         for (String[] p : AI_PRESETS) if (p[0].equals(kind) && !"custom".equals(kind)) name = p[1] + " · " + model;
+        if ("custom".equals(kind)) name = "AI · " + model;
         for (int i = 0; i < outArr.length(); i++) out.add(new Result(outArr.getString(i), "", name));
         return out;
     }
