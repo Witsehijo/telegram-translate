@@ -40,7 +40,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
     private static final int ID_WALLPAPER = 10, ID_THEMES = 11, ID_NIGHT = 12;
     private static final int ID_COMPACT = 20, ID_BIG_EMOJI = 21, ID_BOLD_FONT = 22, ID_SECONDS = 23;
     private static final int ID_HIDE_STORIES = 30, ID_HIDE_PREMIUM = 31, ID_HIDE_PHONE = 32;
-    private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44, ID_CLEAR_CACHE = 45;
+    private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44, ID_CLEAR_CACHE = 45, ID_LABELS = 46;
     private static final int ID_RESET = 50;
 
     private static final int[] PALETTE = {
@@ -120,20 +120,17 @@ public class TransGramSettingsActivity extends UniversalFragment {
 
         items.add(UItem.asHeader("Translation"));
         final int primary = WitseTranslate.getPrimary();
-        items.add(UItem.asButton(ID_PRIMARY, R.drawable.msg_translate, "Main translator", primary < 0 ? "Automatic" : WitseTranslate.serviceName(primary)));
-        int on = 0, total = 0;
-        for (int svc : WitseTranslate.defaultOrder()) {
-            if (svc == primary) continue;
-            total++;
-            if (WitseTranslate.isUsable(svc)) on++;
-        }
-        items.add(UItem.asButton(ID_FALLBACKS, R.drawable.msg_translate, "Fallback translators", on + " of " + total + " on"));
+        items.add(UItem.asButton(ID_PRIMARY, R.drawable.msg_translate, "Main translator", primary < 0 ? "None set up" : WitseTranslate.serviceName(primary)));
+        int on = 0;
+        for (int svc : WitseTranslate.getOrder()) if (WitseTranslate.isUsable(svc)) on++;
+        items.add(UItem.asButton(ID_FALLBACKS, R.drawable.msg_translate, "Translator order & fallbacks", on + " on" + (WitseTranslate.isDefaultOrder() ? "" : ", custom order")));
+        items.add(UItem.asCheck(ID_LABELS, "Show which translator was used in each message").setChecked(WitseTranslate.showLabels()));
         items.add(UItem.asButton(ID_SETUP, R.drawable.msg_translate, "Keys & servers"));
         items.add(UItem.asButton(ID_TEST, R.drawable.msg_translate, "Test all translators"));
         items.add(UItem.asButton(ID_CLEAR_CACHE, R.drawable.msg_translate, "Clear saved translations"));
         final String voiceLang = WitseTranslate.getVoiceLang();
         items.add(UItem.asButton(ID_VOICE_LANG, R.drawable.msg_translate, "Voice message text also in", voiceLang == null ? "Off" : WitseTranslate.languageName(voiceLang)));
-        items.add(UItem.asShadow("The main translator is tried first; when it refuses or fails, the fallbacks take over in order (free ones before AI, offline last). One that refuses is skipped for a while. Voice: while you record, the live text is also shown in the language above. Per chat: ⋮ → Translate my messages…"));
+        items.add(UItem.asShadow("Translators are tried from the top of the order down: when one refuses or fails, the next one takes over. One that refuses is skipped for a while. The name of the one that translated a message is shown next to its time. Voice: while you record, the live text is also shown in the language above. Per chat: ⋮ → Translate my messages…"));
 
         items.add(UItem.asButton(ID_RESET, "Reset TransGram personalization").red());
         items.add(UItem.asShadow(null));
@@ -180,8 +177,12 @@ public class TransGramSettingsActivity extends UniversalFragment {
             case ID_HIDE_PHONE:
                 WitseUI.setBool("hide_phone", !WitseUI.hidePhone());
                 break;
+            case ID_LABELS:
+                WitseTranslate.setShowLabels(!WitseTranslate.showLabels());
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Reopen a chat to see the change").show();
+                break;
             case ID_PRIMARY: pickPrimary(); return;
-            case ID_FALLBACKS: pickFallbacks(); return;
+            case ID_FALLBACKS: editOrder(); return;
             case ID_SETUP: pickSetup(null); return;
             case ID_TEST: testAll(); return;
             case ID_CLEAR_CACHE:
@@ -224,22 +225,16 @@ public class TransGramSettingsActivity extends UniversalFragment {
         Activity activity = getParentActivity();
         if (activity == null) return;
         final int current = WitseTranslate.getPrimary();
-        final int[] order = WitseTranslate.defaultOrder();
+        final int[] order = WitseTranslate.getOrder();
         final ArrayList<CharSequence> labels = new ArrayList<>();
-        labels.add((current < 0 ? "✓ " : "") + "Automatic — best that's set up");
         for (int svc : order) {
             labels.add((svc == current ? "✓ " : "") + WitseTranslate.serviceName(svc) + (WitseTranslate.isConfigured(svc) ? "" : "  (needs setup)"));
         }
         AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
         b.setTitle("Main translator");
-        b.setMessage("Free, no key: the Google ones, Lingva and offline on this phone. With your own key: DeepL, Microsoft Azure, Google Cloud and AI models (OpenAI, Claude, Gemini…). LibreTranslate: your own server.");
+        b.setMessage("The one you pick goes to the top of the translator order; the rest stay behind it as fallbacks. Free, no key: the Google ones, Lingva and offline on this phone. With your own key: DeepL, Microsoft Azure, Google Cloud and AI models.");
         b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
-            if (which == 0) {
-                WitseTranslate.setPrimary(-1);
-                refresh();
-                return;
-            }
-            final int svc = order[which - 1];
+            final int svc = order[which];
             if (WitseTranslate.isConfigured(svc)) {
                 WitseTranslate.setPrimary(svc);
                 refresh();
@@ -250,40 +245,101 @@ public class TransGramSettingsActivity extends UniversalFragment {
                 });
             }
         });
+        b.setNeutralButton("Edit order…", (d, w) -> editOrder());
         showDialog(b.create());
     }
 
-    private void pickFallbacks() {
+    /** The priority list: ▲ ▼ to move a translator, tap its name to switch it on or off (or set it up). */
+    private void editOrder() {
         Activity activity = getParentActivity();
         if (activity == null) return;
-        final int primary = WitseTranslate.getPrimary();
-        final ArrayList<Integer> svcs = new ArrayList<>();
-        final ArrayList<CharSequence> labels = new ArrayList<>();
-        for (int svc : WitseTranslate.defaultOrder()) {
-            if (svc == primary) continue;
-            svcs.add(svc);
-            String state = !WitseTranslate.isConfigured(svc) ? "○ " : WitseTranslate.isEnabled(svc) ? "✓ " : "✗ ";
-            labels.add(state + WitseTranslate.serviceName(svc) + (WitseTranslate.isConfigured(svc) ? "" : "  (tap to set up)"));
-        }
-        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
-        b.setTitle("Fallback translators");
-        b.setMessage("Tried in this order when the main one fails. Tap to switch one on (✓) or off (✗).");
-        b.setItems(labels.toArray(new CharSequence[0]), (d, which) -> {
-            final int svc = svcs.get(which);
-            if (!WitseTranslate.isConfigured(svc)) {
-                setup(svc, () -> {
-                    WitseTranslate.setEnabled(svc, true);
+        final LinearLayout rows = new LinearLayout(activity);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        final AlertDialog[] dialog = new AlertDialog[1];
+        final Runnable[] fill = new Runnable[1];
+        fill[0] = () -> {
+            rows.removeAllViews();
+            final int[] order = WitseTranslate.getOrder();
+            final int textColor = Theme.getColor(Theme.key_dialogTextBlack, getResourceProvider());
+            final int greyColor = Theme.getColor(Theme.key_dialogTextGray3, getResourceProvider());
+            final int accent = Theme.getColor(Theme.key_dialogTextBlue2, getResourceProvider());
+            int rank = 0;
+            for (int i = 0; i < order.length; i++) {
+                final int svc = order[i];
+                final int pos = i;
+                final boolean usable = WitseTranslate.isUsable(svc);
+                final boolean configured = WitseTranslate.isConfigured(svc);
+
+                LinearLayout row = new LinearLayout(activity);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+
+                android.widget.TextView name = new android.widget.TextView(activity);
+                name.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 15);
+                name.setTextColor(usable ? textColor : greyColor);
+                String prefix = usable ? (++rank) + ".  " : "–  ";
+                String state = !configured ? "  · tap to set up" : usable ? "" : "  · off";
+                name.setText(prefix + WitseTranslate.serviceName(svc) + state);
+                name.setPadding(AndroidUtilities.dp(24), AndroidUtilities.dp(12), AndroidUtilities.dp(8), AndroidUtilities.dp(12));
+                name.setBackground(Theme.getSelectorDrawable(false));
+                name.setOnClickListener(v -> {
+                    if (!configured) {
+                        if (dialog[0] != null) dialog[0].dismiss();
+                        setup(svc, () -> {
+                            if (WitseTranslate.isConfigured(svc)) WitseTranslate.setEnabled(svc, true);
+                            refresh();
+                            editOrder(); // back to the list
+                        });
+                        return;
+                    }
+                    WitseTranslate.setEnabled(svc, !WitseTranslate.isEnabled(svc));
                     refresh();
-                    pickFallbacks();
+                    fill[0].run();
                 });
-                return;
+                row.addView(name, LayoutHelper.createLinear(0, LayoutHelper.WRAP_CONTENT, 1f));
+
+                row.addView(arrow(activity, "▲", pos > 0, accent, () -> {
+                    WitseTranslate.move(svc, pos - 1);
+                    refresh();
+                    fill[0].run();
+                }), LayoutHelper.createLinear(44, 44));
+                row.addView(arrow(activity, "▼", pos < order.length - 1, accent, () -> {
+                    WitseTranslate.move(svc, pos + 1);
+                    refresh();
+                    fill[0].run();
+                }), LayoutHelper.createLinear(44, 44, 0, 0, 12, 0));
+
+                rows.addView(row, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
             }
-            WitseTranslate.setEnabled(svc, !WitseTranslate.isEnabled(svc));
-            refresh();
-            pickFallbacks();
-        });
+        };
+        fill[0].run();
+
+        AlertDialog.Builder b = new AlertDialog.Builder(activity, getResourceProvider());
+        b.setTitle("Translator order");
+        b.setMessage("Tried from the top down. If one fails or refuses, the next one in the list takes over. Tap a name to switch it on or off; ▲ ▼ to move it.");
+        b.setView(rows);
         b.setPositiveButton("Done", null);
-        showDialog(b.create());
+        b.setNeutralButton("Reset order", (d, w) -> {
+            WitseTranslate.resetOrder();
+            refresh();
+        });
+        dialog[0] = b.create();
+        showDialog(dialog[0]);
+    }
+
+    private android.widget.TextView arrow(Activity activity, String symbol, boolean enabled, int color, Runnable onClick) {
+        android.widget.TextView t = new android.widget.TextView(activity);
+        t.setText(symbol);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 16);
+        t.setTextColor(color);
+        t.setAlpha(enabled ? 1f : 0.25f);
+        t.setEnabled(enabled);
+        if (enabled) {
+            t.setBackground(Theme.createSelectorDrawable(Theme.multAlpha(color, 0.15f), Theme.RIPPLE_MASK_CIRCLE_20DP));
+            t.setOnClickListener(v -> onClick.run());
+        }
+        return t;
     }
 
     private static final int[] SETUP_SVCS = {
@@ -395,7 +451,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
         new Thread(() -> {
             final StringBuilder sb = new StringBuilder();
             sb.append("\"").append(sample).append("\" → ").append(WitseTranslate.languageName(target)).append("\n\n");
-            for (int svc : WitseTranslate.defaultOrder()) {
+            for (int svc : WitseTranslate.getOrder()) {
                 if (!WitseTranslate.isConfigured(svc)) continue;
                 final ArrayList<String> one = new ArrayList<>();
                 one.add(sample);

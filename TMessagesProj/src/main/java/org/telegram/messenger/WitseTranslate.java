@@ -169,8 +169,8 @@ public class WitseTranslate {
     private static final long BACKGROUND_GAP_MS = 400;
 
     // ---- the translators ----
-    // Pick a main one in Settings → TransGram; every other one that is switched on (and set up) is a fallback,
-    // tried in order. A translator that refuses (too many requests, quota, error) is skipped for a while.
+    // Settings → TransGram → Translator order: one list, tried top to bottom. Every one that is switched on (and
+    // set up) is used in that order. A translator that refuses (too many requests, quota, error) is skipped for a while.
 
     public static final int SVC_DEEPL = 0, SVC_DICT = 1, SVC_MICROSOFT = 2, SVC_GTX = 3, SVC_MOBILE = 4,
         SVC_AZURE = 5, SVC_GCLOUD = 6, SVC_AI = 7, SVC_LIBRE = 8, SVC_LINGVA = 9, SVC_DEVICE = 10;
@@ -193,23 +193,82 @@ public class WitseTranslate {
         "Free Google proxy, no key",
         "Never blocked, works offline. Simpler quality; downloads each language once (~30 MB)"
     };
-    /** Fallback order (the main translator always goes first). Paid/AI ones after the free ones. */
+    /** Default priority order (key-based first, then the free ones, AI, offline last). */
     private static final int[] DEFAULT_ORDER = {SVC_DEEPL, SVC_AZURE, SVC_GCLOUD, SVC_DICT, SVC_GTX, SVC_MOBILE, SVC_LIBRE, SVC_LINGVA, SVC_AI, SVC_DEVICE};
 
     public static String serviceName(int svc) { return SVC_NAMES[svc]; }
     public static String serviceDescription(int svc) { return SVC_DESCRIPTIONS[svc]; }
     public static int[] defaultOrder() { return DEFAULT_ORDER.clone(); }
 
-    /** -1 = automatic */
+    // ---- priority order ----
+    // One list, top = tried first. Stored as ids ("deepl,google,…"), so it survives new translators being added.
+
+    /** The full priority list (every translator except the discontinued Microsoft one), top first. */
+    public static int[] getOrder() {
+        ArrayList<Integer> list = new ArrayList<>();
+        String saved = prefs().getString("order", null);
+        if (saved == null) {
+            // older versions: a "main translator" in front of the default order
+            String id = prefs().getString("primary", "auto");
+            for (int i = 0; i < SVC_COUNT; i++) if (i != SVC_MICROSOFT && SVC_IDS[i].equals(id)) list.add(i);
+        } else {
+            for (String id : saved.split(",")) {
+                for (int i = 0; i < SVC_COUNT; i++) {
+                    if (i != SVC_MICROSOFT && SVC_IDS[i].equals(id.trim()) && !list.contains(i)) list.add(i);
+                }
+            }
+        }
+        for (int svc : DEFAULT_ORDER) if (!list.contains(svc)) list.add(svc);
+        int[] out = new int[list.size()];
+        for (int i = 0; i < out.length; i++) out[i] = list.get(i);
+        return out;
+    }
+
+    public static void setOrder(int[] order) {
+        StringBuilder sb = new StringBuilder();
+        for (int svc : order) {
+            if (sb.length() > 0) sb.append(',');
+            sb.append(SVC_IDS[svc]);
+        }
+        prefs().edit().putString("order", sb.toString()).remove("primary").apply();
+        resetCooldowns();
+    }
+
+    /** Back to the default order (paid/key ones first, then free, AI, offline). */
+    public static void resetOrder() {
+        prefs().edit().remove("order").remove("primary").apply();
+        resetCooldowns();
+    }
+
+    public static boolean isDefaultOrder() {
+        return java.util.Arrays.equals(getOrder(), DEFAULT_ORDER);
+    }
+
+    /** Moves one translator to position `to` (0 = top). */
+    public static void move(int svc, int to) {
+        int[] order = getOrder();
+        ArrayList<Integer> list = new ArrayList<>();
+        for (int s : order) if (s != svc) list.add(s);
+        list.add(Math.max(0, Math.min(to, list.size())), svc);
+        int[] out = new int[list.size()];
+        for (int i = 0; i < out.length; i++) out[i] = list.get(i);
+        setOrder(out);
+    }
+
+    /** The translator that is actually tried first right now (first one that's on and set up), or -1. */
     public static int getPrimary() {
-        String id = prefs().getString("primary", "auto");
-        for (int i = 0; i < SVC_COUNT; i++) if (SVC_IDS[i].equals(id)) return i == SVC_MICROSOFT ? -1 : i;
+        for (int svc : getOrder()) if (isUsable(svc)) return svc;
         return -1;
     }
 
+    /** Puts a translator at the top of the list and switches it on. -1 = default order. */
     public static void setPrimary(int svc) {
-        prefs().edit().putString("primary", svc < 0 ? "auto" : SVC_IDS[svc]).apply();
-        if (svc >= 0) setEnabled(svc, true);
+        if (svc < 0) {
+            resetOrder();
+            return;
+        }
+        setEnabled(svc, true);
+        move(svc, 0);
     }
 
     public static boolean isEnabled(int svc) {
@@ -330,10 +389,8 @@ public class WitseTranslate {
 
     private static int[] order() {
         ArrayList<Integer> list = new ArrayList<>();
-        int primary = getPrimary();
-        if (primary >= 0 && isConfigured(primary)) list.add(primary);
-        for (int svc : DEFAULT_ORDER) {
-            if (svc != primary && isUsable(svc)) list.add(svc);
+        for (int svc : getOrder()) {
+            if (isUsable(svc)) list.add(svc);
         }
         if (list.isEmpty()) { // everything switched off: the free ones anyway
             list.add(SVC_DICT);
@@ -733,7 +790,7 @@ public class WitseTranslate {
         }
         String detected = root.length() > 2 && !root.isNull(2) ? root.optString(2) : "";
         if (sb.length() == 0) throw new IOException("Empty translation");
-        return new Result(sb.toString(), detected, "Google");
+        return new Result(sb.toString(), detected, "Google API");
     }
 
     /** Second Google endpoint (the one Chrome's translate bubble uses). */
@@ -807,7 +864,7 @@ public class WitseTranslate {
         if (!m.find()) throw new IOException("Unexpected page from Google");
         String out = android.text.Html.fromHtml(m.group(1)).toString().trim();
         if (out.isEmpty()) throw new IOException("Empty translation");
-        return new Result(out, "", "Google");
+        return new Result(out, "", "Google web");
     }
 
     private static String trimSlash(String url) {
@@ -1025,6 +1082,104 @@ public class WitseTranslate {
         return out;
     }
 
+    // ---- "which translator did this" label under each message ----
+
+    public static boolean showLabels() {
+        return prefs().getBoolean("show_labels", true);
+    }
+
+    public static void setShowLabels(boolean on) {
+        prefs().edit().putBoolean("show_labels", on).apply();
+    }
+
+    /** Short name for the bubble: "OpenAI · gpt-4o-mini" → "OpenAI", "On this phone" → "offline". */
+    public static String shortLabel(String provider) {
+        if (TextUtils.isEmpty(provider)) return null;
+        String p = provider;
+        int dot = p.indexOf(" · ");
+        if (dot > 0) p = p.substring(0, dot);
+        if (p.startsWith("Claude")) p = "Claude";
+        else if (p.startsWith("Gemini")) p = "Gemini";
+        else if (p.equals("On this phone")) p = "offline";
+        else if (p.startsWith("Other")) p = "AI";
+        return p;
+    }
+
+    // Your own messages: what was sent (the translation) → which translator made it. Kept small, on disk.
+    private static final int SENT_MAX = 1000;
+    private static java.util.LinkedHashMap<String, String> sent;
+
+    private static SharedPreferences sentPrefs() {
+        return ApplicationLoader.applicationContext.getSharedPreferences("witse_sent", Context.MODE_PRIVATE);
+    }
+
+    private static synchronized java.util.LinkedHashMap<String, String> sent() {
+        if (sent != null) return sent;
+        sent = new java.util.LinkedHashMap<String, String>(64, 0.75f, false) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                return size() > SENT_MAX;
+            }
+        };
+        try {
+            String raw = sentPrefs().getString("list", null);
+            if (raw != null) {
+                JSONArray arr = new JSONArray(raw);
+                for (int i = 0; i < arr.length(); i++) {
+                    JSONArray e = arr.getJSONArray(i);
+                    sent.put(e.getString(0), e.getString(1));
+                }
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        return sent;
+    }
+
+    private static String sentKey(String text) {
+        return text == null ? "" : text.trim();
+    }
+
+    /** Remember which translator produced a message you're about to send. */
+    public static void rememberSent(String sentText, String provider) {
+        if (TextUtils.isEmpty(sentText) || TextUtils.isEmpty(provider)) return;
+        final String json;
+        synchronized (WitseTranslate.class) {
+            sent().put(sentKey(sentText), provider);
+            JSONArray arr = new JSONArray();
+            for (Map.Entry<String, String> e : sent().entrySet()) arr.put(new JSONArray().put(e.getKey()).put(e.getValue()));
+            json = arr.toString();
+        }
+        sentPrefs().edit().putString("list", json).apply();
+    }
+
+    /**
+     * The label to show in a message bubble ("DeepL", "Google", …), or null when the message
+     * wasn't translated by us (or labels are off).
+     */
+    public static String labelFor(MessageObject m) {
+        if (m == null || m.messageOwner == null || !showLabels()) return null;
+        try {
+            if (m.translated && !m.summarized && !TextUtils.isEmpty(m.messageOwner.translatedToLanguage)) {
+                // their message, translated on screen: the cache knows who did it
+                String src = m.messageOwner.voiceTranscriptionOpen ? m.messageOwner.voiceTranscription : m.messageOwner.message;
+                if (TextUtils.isEmpty(src)) return null;
+                Result r = cacheGet(cacheKey(src, m.messageOwner.translatedToLanguage));
+                return r == null ? null : shortLabel(r.provider);
+            }
+            if (m.isOutOwner() && !TextUtils.isEmpty(m.messageOwner.message)) {
+                String p;
+                synchronized (WitseTranslate.class) {
+                    p = sent().get(sentKey(m.messageOwner.message));
+                }
+                return shortLabel(p);
+            }
+        } catch (Throwable e) {
+            FileLog.e(e);
+        }
+        return null;
+    }
+
     // ---- captions on photos / videos / files ----
 
     private static final ThreadLocal<Boolean> bypass = new ThreadLocal<>();
@@ -1063,7 +1218,10 @@ public class WitseTranslate {
             final int index = i;
             translateAsync(t, lang, (r, err) -> {
                 if (r != null) {
-                    if (!r.alreadyIn(lang)) out.set(index, r.text);
+                    if (!r.alreadyIn(lang)) {
+                        out.set(index, r.text);
+                        rememberSent(r.text, r.provider);
+                    }
                 } else {
                     failed[0] = true;
                     lastError[0] = err;

@@ -15702,6 +15702,9 @@ public class ChatMessageCell extends BaseCell implements SeekBar.SeekBarDelegate
                 signString = null;
             }
         }
+        if (signString == null && !messageObject.scheduled) {
+            signString = org.telegram.messenger.WitseTranslate.labelFor(messageObject); // witse: which translator did this message
+        }
         String timeString;
         TLRPC.User author = null;
         if (currentMessageObject.isFromUser()) {

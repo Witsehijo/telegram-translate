@@ -11914,6 +11914,7 @@ public class ChatActivityEnterView extends FrameLayout implements
                     }
                     if (!result.alreadyIn(witseTo)) {
                         messageEditText.setText(result.text);
+                        org.telegram.messenger.WitseTranslate.rememberSent(result.text, result.provider); // witse: for the label in the bubble
                     }
                     witseSkipTranslateOnce = true;
                     sendMessageInternal(notify, scheduleDate, scheduleRepeatPeriod, payStars, false);

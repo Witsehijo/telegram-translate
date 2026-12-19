@@ -6,6 +6,8 @@ Unofficial fork (shown on the phone as "Telegram Unofficial") of [Telegram for A
 - **Their messages:** Telegram's built-in chat translation (translate bar at the top of a chat, *Translate* in the message menu, translate-to language picker) works **without Premium**. Translation runs on the phone via Google Translate, or DeepL if you add your own key.
 - **Your messages:** chat menu (⋮) → *Translate my messages…* → pick a language. From then on, whatever you type in that chat is translated before it is sent. The input field shows `Message → Spanish` so you know it's on. If the text already is in that language it's sent unchanged; if translation fails, nothing is sent.
 - **DeepL (optional):** same menu → *Use DeepL…*, paste a key (free keys end in `:fx`). Google is used as fallback.
+- **Translator order:** Settings → *TransGram* → *Translator order & fallbacks*. Move translators up and down with ▲ ▼ and switch them on or off; they're tried from the top down, so when one fails or refuses the next one takes over. *Main translator* is a quick way to put one at the top.
+- **Which translator was used:** each translated message shows the translator's name next to its time (e.g. `DeepL, 14:02`), for their messages translated on screen and for your own translated messages. Turn it off in Settings → *TransGram*.
 
 **Personalization:** Settings → *TransGram*: colours for your bubbles, their bubbles, accent and links (on top of any theme), bubble roundness, compact mode, big emoji, system bold font, seconds in message times, hide stories / Premium rows / your phone number, plus shortcuts to backgrounds, themes and night mode. All app icons are unlocked.
 
