@@ -1126,7 +1126,7 @@ public class WitseTranslate {
               .append("Use it to understand what short messages refer to, who is speaking, and the right gender and forms of address. ");
         }
         sb.append("If a string already is in ").append(languageName(target)).append(", return it unchanged. ")
-          .append("Reply with ONLY a JSON array of strings, same length and order as \"translate\".");
+          .append("Reply with ONLY a JSON array of strings, same length and order as \"translate\", like [\"…\", \"…\"]: no code fences, no label, no other text.");
         return sb.toString();
     }
 
@@ -1288,16 +1288,54 @@ public class WitseTranslate {
             reply = res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
         }
         reply = reply.replaceAll("(?s)<think>.*?</think>", ""); // some open models write their reasoning first
-        int a = reply.indexOf('['), b = reply.lastIndexOf(']');
-        if (a < 0 || b <= a) throw new IOException("The AI model didn't answer with a list");
-        JSONArray outArr = new JSONArray(reply.substring(a, b + 1));
-        if (outArr.length() != texts.size()) throw new IOException("The AI model returned " + outArr.length() + " translations for " + texts.size() + " messages");
+        JSONArray outArr = parseAiList(reply, texts.size());
         ArrayList<Result> out = new ArrayList<>();
         String name = model;
         for (String[] p : AI_PRESETS) if (p[0].equals(kind) && !"custom".equals(kind)) name = p[1] + " · " + model;
         if ("custom".equals(kind)) name = "AI · " + model;
         for (int i = 0; i < outArr.length(); i++) out.add(new Result(outArr.getString(i), "", name));
         return out;
+    }
+
+    /**
+     * Finds the list of translations in a model's answer, however it was wrapped: ```json fences,
+     * "[json …]", an object like {"translations": […]}, text around it, or a list inside a list.
+     */
+    static JSONArray parseAiList(String reply, int expected) throws IOException {
+        String r = reply.replace("```json", "").replace("```JSON", "").replace("```", "").trim();
+        JSONArray best = null;
+        for (int a = r.indexOf('['); a >= 0; a = r.indexOf('[', a + 1)) {
+            for (int b = r.lastIndexOf(']'); b > a; b = r.lastIndexOf(']', b - 1)) {
+                JSONArray arr;
+                try {
+                    arr = new JSONArray(r.substring(a, b + 1));
+                } catch (Exception e) {
+                    continue;
+                }
+                if (arr.length() == 1 && arr.opt(0) instanceof JSONArray) arr = (JSONArray) arr.opt(0); // [[…]]
+                if (allStrings(arr)) {
+                    if (arr.length() == expected) return arr;
+                    if (best == null) best = arr;
+                }
+            }
+        }
+        int o = r.indexOf('{'), c = r.lastIndexOf('}');
+        if (o >= 0 && c > o) {
+            try {
+                JSONObject obj = new JSONObject(r.substring(o, c + 1));
+                for (java.util.Iterator<String> it = obj.keys(); it.hasNext(); ) {
+                    JSONArray arr = obj.optJSONArray(it.next());
+                    if (arr != null && allStrings(arr) && arr.length() == expected) return arr;
+                }
+            } catch (Exception ignore) {}
+        }
+        if (best != null) throw new IOException("The AI model returned " + best.length() + " translations for " + expected + " messages");
+        throw new IOException("The AI model didn't answer with a list of translations");
+    }
+
+    private static boolean allStrings(JSONArray arr) {
+        for (int i = 0; i < arr.length(); i++) if (!(arr.opt(i) instanceof String)) return false;
+        return true;
     }
 
     private static ArrayList<Result> deepl(ArrayList<String> texts, String target, String key) throws Exception {
