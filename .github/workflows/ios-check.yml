@@ -1,0 +1,20 @@
+# A quick check (a few minutes) of TransGram's own iPhone code, next to the hours-long build in ios.yml.
+name: Check TransGram's iPhone code
+on:
+  push:
+    branches: [ios-app]
+    paths: ['ios/**', '.github/workflows/ios-check.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: xcode-27
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile for iPhone
+        run: xcrun -sdk iphoneos swiftc -typecheck -target arm64-apple-ios15.0 -swift-version 5 -module-name TransGram ios/files/submodules/TransGram/Sources/*.swift
+      - name: Test the translators
+        run: |
+          mkdir -p /tmp/t && xcrun -sdk macosx swiftc -swift-version 5 -o /tmp/t/check ios/files/submodules/TransGram/Sources/TransGramTranslator.swift ios/tests/main.swift
+          /tmp/t/check

@@ -1,0 +1,822 @@
+diff --git a/submodules/PasscodeCore/Sources/Passcode.swift b/submodules/PasscodeCore/Sources/Passcode.swift
+index 549dd26c..91abe017 100644
+--- a/submodules/PasscodeCore/Sources/Passcode.swift
++++ b/submodules/PasscodeCore/Sources/Passcode.swift
+@@ -124,7 +124,15 @@ final class PasscodeKeychain: PasscodeStorage {
+             kSecAttrSynchronizable as String: false
+         ]
+         #if !os(macOS)
+-        query[kSecAttrAccessGroup as String] = try account.hasPrefix("biometric.") ? self.environment.privateAccessGroup() : self.environment.sharedAccessGroup()
++        if account.hasPrefix("biometric.") {
++            query[kSecAttrAccessGroup as String] = try self.environment.privateAccessGroup()
++        } else {
++            // Installed with a free Apple ID there may be no app group: then the app's own keychain is used.
++            let group = try self.environment.sharedAccessGroup()
++            if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) != nil {
++                query[kSecAttrAccessGroup as String] = group
++            }
++        }
+         #endif
+         return query
+     }
+diff --git a/submodules/SettingsUI/BUILD b/submodules/SettingsUI/BUILD
+index 026ef03b..bda31240 100644
+--- a/submodules/SettingsUI/BUILD
++++ b/submodules/SettingsUI/BUILD
+@@ -94,6 +94,7 @@ swift_library(
+         "//submodules/WebPBinding:WebPBinding",
+         "//submodules/Components/ReactionImageComponent:ReactionImageComponent",
+         "//submodules/TranslateUI:TranslateUI",
++        "//submodules/TransGram",
+         "//submodules/TelegramUI/Components/Chat/ChatInputDictation",
+         "//submodules/TelegramUI/Components/Chat/ChatInputDictationEngine",
+         "//submodules/TelegramUI/Components/Settings/SpeechToTextSettingsScreen",
+diff --git a/submodules/SettingsUI/Sources/Language Selection/LocalizationListControllerNode.swift b/submodules/SettingsUI/Sources/Language Selection/LocalizationListControllerNode.swift
+index 5cf2a3e7..db5bd55d 100644
+--- a/submodules/SettingsUI/Sources/Language Selection/LocalizationListControllerNode.swift	
++++ b/submodules/SettingsUI/Sources/Language Selection/LocalizationListControllerNode.swift	
+@@ -15,6 +15,7 @@ import SearchUI
+ import UndoUI
+ import TelegramUIPreferences
+ import TranslateUI
++import TransGram
+ import PremiumUI
+ import AlertComponent
+ import ContextUI
+@@ -465,8 +466,8 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
+         }
+         
+         let translationConfiguration = TranslationConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+-        var translateButtonAvailable = false
+-        var chatTranslationAvailable = false
++        var translateButtonAvailable = transGramUnlocksTranslation
++        var chatTranslationAvailable = transGramUnlocksTranslation
+         
+         switch translationConfiguration.manual {
+         case .enabled, .alternative:
+@@ -506,7 +507,7 @@ final class LocalizationListControllerNode: ViewControllerTracingNode {
+                 return
+             }
+             
+-            let isPremium = peer?.isPremium ?? false
++            let isPremium = transGramUnlocksTranslation || peer?.isPremium ?? false
+                         
+             var entries: [LanguageListEntry] = []
+             var activeLanguageCode: String?
+diff --git a/submodules/TelegramUI/BUILD b/submodules/TelegramUI/BUILD
+index ed6f4402..1d6c4ab9 100644
+--- a/submodules/TelegramUI/BUILD
++++ b/submodules/TelegramUI/BUILD
+@@ -306,6 +306,7 @@ swift_library(
+         "//submodules/ChatMessageBackground:ChatMessageBackground",
+         "//submodules/PeerInfoUI/CreateExternalMediaStreamScreen:CreateExternalMediaStreamScreen",
+         "//submodules/TranslateUI:TranslateUI",
++        "//submodules/TransGram",
+         "//submodules/BrowserUI:BrowserUI",
+         "//submodules/PremiumUI:PremiumUI",
+         "//submodules/Components/HierarchyTrackingLayer:HierarchyTrackingLayer",
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/BUILD b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/BUILD
+index 7324e756..afcb1592 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/BUILD
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/BUILD
+@@ -22,6 +22,7 @@ swift_library(
+         "//submodules/AppBundle",
+         "//submodules/TelegramStringFormatting",
+         "//submodules/TextFormat",
++        "//submodules/TransGram",
+         "//submodules/LocalizedPeerData",
+         "//submodules/Components/ReactionButtonListComponent",
+         "//submodules/Components/ReactionImageComponent",
+diff --git a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+index bf71cb20..73fbef58 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatMessageDateAndStatusNode/Sources/StringForMessageTimestampStatus.swift
+@@ -6,6 +6,7 @@ import TelegramStringFormatting
+ import TextFormat
+ import LocalizedPeerData
+ import AccountContext
++import TransGram
+ 
+ public enum MessageTimestampStatusFormat {
+     case full
+@@ -256,6 +257,16 @@ public func stringForMessageTimestampStatus(
+         if let authorTitle = authorTitle, !authorTitle.isEmpty {
+             dateText = "\(authorTitle), \(dateText)"
+         }
++        
++        // TransGram: which translator made the text that is shown.
++        let isOutgoing = !message.effectivelyIncoming(context.account.peerId)
++        var shownLanguage: String?
++        if let language = associatedData.translateToLanguage, message.attributes.contains(where: { ($0 as? TranslationMessageAttribute)?.toLang == language }) {
++            shownLanguage = language
++        }
++        if let translator = TransGramTranslator.label(text: message.text, isOutgoing: isOutgoing, shownLanguage: shownLanguage) {
++            dateText = "\(translator), \(dateText)"
++        }
+     }
+     
+     return dateText
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/BUILD b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/BUILD
+index 92481980..399248ea 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/BUILD
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/BUILD
+@@ -19,6 +19,7 @@ swift_library(
+         "-warnings-as-errors",
+     ],
+     deps = [
++        "//submodules/TransGram",
+         "//submodules/TelegramUI/Components/AgentConnectScreen",
+         "//submodules/Display",
+         "//submodules/AsyncDisplayKit",
+diff --git a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+index 22e73b77..b801fb3d 100644
+--- a/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
++++ b/submodules/TelegramUI/Components/Chat/ChatTextInputPanelNode/Sources/ChatTextInputPanelNode.swift
+@@ -9,6 +9,7 @@ import TelegramCore
+ import TelegramPresentationData
+ import TelegramUIPreferences
+ import TextFormat
++import TransGram
+ import AccountContext
+ import AgentConnectScreen
+ import TouchDownGesture
+@@ -3946,16 +3947,22 @@ public class ChatTextInputPanelNode: ChatInputPanelNode, ASEditableTextNodeDeleg
+         let textPlaceholderSize: CGSize
+         let textPlaceholderMaxWidth: CGFloat = isAgentLayout ? max(1.0, textInputContainerBackgroundFrame.width - actualTextInputViewInternalInsets.left - actualTextInputViewInternalInsets.right - (isAgentCollapsed ? self.agentTextRightReserve : 0.0)) : chatTextInputPlaceholderMaxWidth(textLeftInset: actualTextInputViewInternalInsets.left, buttonsMinX: nextButtonTopRight.x)
+         
+-        if let updatedPlaceholder {
+-            self.basePlaceholder = (updatedPlaceholder, placeholderHasStar)
++        if let value = updatedPlaceholder {
++            self.basePlaceholder = (value, placeholderHasStar)
++            updatedPlaceholder = nil
++        }
++        // TransGram: shows the language your messages are translated into.
++        var transGramSuffix = ""
++        if interfaceState.interfaceState.editMessage == nil, let peerId = interfaceState.chatLocation.peerId, let language = TransGramTranslator.outgoing(chat: peerId.toInt64()) {
++            transGramSuffix = " → " + TransGramTranslator.languageName(language)
+         }
+         if let listeningPlaceholder = self.dictationStorage?.placeholderOverride(strings: interfaceState.strings) {
+             if self.currentPlaceholder != listeningPlaceholder {
+                 updatedPlaceholder = listeningPlaceholder
+                 placeholderHasStar = false
+             }
+-        } else if let basePlaceholder = self.basePlaceholder, self.currentPlaceholder != basePlaceholder.text {
+-            updatedPlaceholder = basePlaceholder.text
++        } else if let basePlaceholder = self.basePlaceholder, self.currentPlaceholder != basePlaceholder.text + transGramSuffix {
++            updatedPlaceholder = basePlaceholder.text + transGramSuffix
+             placeholderHasStar = basePlaceholder.hasStar
+         }
+         if (updatedPlaceholder != nil && self.currentPlaceholder != updatedPlaceholder) || themeUpdated || fontSizeUpdated {
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
+index 422acfb1..eb3f1b83 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/BUILD
+@@ -126,6 +126,7 @@ swift_library(
+         "//submodules/TextFormat",
+         "//submodules/TooltipUI",
+         "//submodules/TranslateUI",
++        "//submodules/TransGram",
+         "//submodules/UndoUI",
+         "//submodules/MediaPlayer:UniversalMediaPlayer",
+         "//submodules/WebUI",
+diff --git a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+index db6637da..ab8845a6 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift
+@@ -15,6 +15,7 @@ import PeerNameColorItem
+ import WalletContext
+ import NewsFeedSupport
+ import PeerInfoData
++import TransGram
+ 
+ enum SettingsSection: Int, CaseIterable {
+     case edit
+@@ -288,6 +289,9 @@ func settingsItems(data: PeerInfoScreenData?, context: AccountContext, presentat
+     items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 4, label: .text(languageName.isEmpty ? presentationData.strings.Localization_LanguageName : languageName), text: presentationData.strings.Settings_AppLanguage, icon: PresentationResourcesSettings.language, action: {
+         interaction.openSettings(.language)
+     }))
++    items[.advanced]!.append(PeerInfoScreenDisclosureItem(id: 5, text: "TransGram", icon: PresentationResourcesSettings.language, action: {
++        TransGramSettings.present()
++    }))
+     
+     let premiumConfiguration = PremiumConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+     let isPremiumDisabled = premiumConfiguration.isPremiumDisabled
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
+index 1028a870..1160a96f 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/BUILD
+@@ -183,6 +183,7 @@ swift_library(
+         "//submodules/TelegramUI/Components/AlertComponent/AlertTransferHeaderComponent",
+         "//submodules/TooltipUI",
+         "//submodules/TranslateUI",
++        "//submodules/TransGram",
+         "//submodules/UIKitRuntimeUtils",
+         "//submodules/UndoUI",
+         "//submodules/TelegramUI/Components/PeerManagement/OldChannelsController",
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
+index da76cf78..be257e03 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsActions.swift
+@@ -20,6 +20,7 @@ import WalletContext
+ import UndoUI
+ import PeerNameColorScreen
+ import SettingsModel
++import TransGram
+ 
+ /// Where a Settings row (or one of its actions) goes: today's `PeerInfoSettingsSection` (`PeerInfoScreen.swift`), for
+ /// the Settings tab.
+@@ -40,6 +41,7 @@ enum SettingsDestination {
+     case dataAndStorage
+     case appearance
+     case language
++    case transGram
+     case premium
+     case premiumGift
+     case stickers
+@@ -212,6 +214,8 @@ extension SettingsScreen {
+             self.trimPush(themeSettingsController(context: context))
+         case .language:
+             self.trimPush(LocalizationListController(context: context))
++        case .transGram:
++            TransGramSettings.present()
+         case .premium:
+             self.push(context.sharedContext.makePremiumIntroController(context: context, source: .settings, forceDark: false, dismissed: nil))
+         case .premiumGift:
+diff --git a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
+index d1f97fdc..3a5968e3 100644
+--- a/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
++++ b/submodules/TelegramUI/Components/PeerInfo/ProfileScreen/Sources/Settings/SettingsRowViews.swift
+@@ -220,6 +220,7 @@ enum SettingsRowBuilder {
+                 case .language:
+                     let languageName = strings.primaryComponent.localizedName
+                     cardRows.append(disclosure("language", icon: PresentationResourcesSettings.language, title: strings.Settings_AppLanguage, value: .text(languageName.isEmpty ? strings.Localization_LanguageName : languageName), destination: .language))
++                    cardRows.append(disclosure("transGram", icon: PresentationResourcesSettings.language, title: "TransGram", destination: .transGram))
+                 case .premium:
+                     cardRows.append(disclosure("premium", icon: PresentationResourcesSettings.premium, title: strings.Settings_Premium, destination: .premium))
+                 case let .stars(showsBalance):
+diff --git a/submodules/TelegramUI/Components/TextProcessingScreen/BUILD b/submodules/TelegramUI/Components/TextProcessingScreen/BUILD
+index 25b0dfb9..482de912 100644
+--- a/submodules/TelegramUI/Components/TextProcessingScreen/BUILD
++++ b/submodules/TelegramUI/Components/TextProcessingScreen/BUILD
+@@ -29,6 +29,7 @@ swift_library(
+         "//submodules/TelegramUI/Components/GlassBackgroundComponent",
+         "//submodules/TelegramUI/Components/TabBarComponent",
+         "//submodules/TranslateUI",
++        "//submodules/TransGram",
+         "//submodules/TextFormat",
+         "//submodules/TelegramUI/Components/PlainButtonComponent",
+         "//submodules/TelegramUI/Components/CheckComponent",
+diff --git a/submodules/TelegramUI/Components/TextProcessingScreen/Sources/TextProcessingTranslateContentComponent.swift b/submodules/TelegramUI/Components/TextProcessingScreen/Sources/TextProcessingTranslateContentComponent.swift
+index 28785a65..b9e8bc2f 100644
+--- a/submodules/TelegramUI/Components/TextProcessingScreen/Sources/TextProcessingTranslateContentComponent.swift
++++ b/submodules/TelegramUI/Components/TextProcessingScreen/Sources/TextProcessingTranslateContentComponent.swift
+@@ -231,6 +231,8 @@ final class TextProcessingTranslateContentComponent: Component {
+         private var isUpdating: Bool = false
+         
+         private var processDisposable: Disposable?
++        /// None of TransGram's translators answered: Telegram's own is asked instead.
++        private var transGramFailed = false
+         
+         override init(frame: CGRect) {
+             self.separatorLayer = SimpleLayer()
+@@ -259,6 +261,7 @@ final class TextProcessingTranslateContentComponent: Component {
+             if reset {
+                 self.processDisposable?.dispose()
+                 self.processDisposable = nil
++                self.transGramFailed = false
+                 if let result = component.externalState.result {
+                     component.externalState.result = (result.language, nil, [])
+                 }
+@@ -303,6 +306,26 @@ final class TextProcessingTranslateContentComponent: Component {
+                                 self.state?.updated(transition: .spring(duration: 0.4))
+                             }
+                         })
++                    } else if case let .plain(text, _) = component.inputText, !self.transGramFailed, !component.externalState.emojify, component.externalState.style == .neutral {
++                        mappedMode = nil
++                        component.externalState.isProcessing = true
++                        self.processDisposable = (transGramTranslateText(text, toLang: result.language)
++                        |> deliverOnMainQueue).startStrict(next: { [weak self] translation in
++                            guard let self, let component = self.component else {
++                                return
++                            }
++                            guard let translation else {
++                                self.transGramFailed = true
++                                self.processDisposable = nil
++                                self.beginTranslationIfNecessary(reset: false, force: true)
++                                return
++                            }
++                            component.externalState.isProcessing = false
++                            component.externalState.result = (result.language, .plain(text: translation, entities: []), [])
++                            if !self.isUpdating {
++                                self.state?.updated(transition: .spring(duration: 0.4))
++                            }
++                        })
+                     } else {
+                         mappedMode = .translate(toLanguage: result.language, emojify: component.externalState.emojify, style: component.externalState.style)
+                     }
+diff --git a/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/BUILD b/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/BUILD
+index 1d3dbb87..73ae4dbb 100644
+--- a/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/BUILD
++++ b/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/BUILD
+@@ -23,6 +23,7 @@ swift_library(
+         "//submodules/MoreButtonNode",
+         "//submodules/ContextUI",
+         "//submodules/TranslateUI",
++        "//submodules/TransGram",
+         "//submodules/TelegramUIPreferences",
+         "//submodules/TelegramNotices",
+         "//submodules/PremiumUI",
+diff --git a/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/Sources/ChatTranslationPanelNode.swift b/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/Sources/ChatTranslationPanelNode.swift
+index e5ddc771..b21d1c29 100644
+--- a/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/Sources/ChatTranslationPanelNode.swift
++++ b/submodules/TelegramUI/Components/TranslateHeaderPanelComponent/Sources/ChatTranslationPanelNode.swift
+@@ -13,6 +13,7 @@ import AccountContext
+ import MoreButtonNode
+ import ContextUI
+ import TranslateUI
++import TransGram
+ import TelegramUIPreferences
+ import TelegramNotices
+ import PremiumUI
+@@ -368,6 +369,26 @@ final class ChatTranslationPanelNode: ASDisplayNode {
+                 )))
+             })))
+             
++            if let peer = self?.currentInfo?.peer {
++                let outgoing = TransGramTranslator.outgoing(chat: peer.id.toInt64())
++                items.append(.action(ContextMenuActionItem(text: "Translate my messages" + (outgoing.flatMap { ": " + TransGramTranslator.languageName($0) } ?? "…"), icon: { theme in
++                    return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Translate"), color: theme.contextMenu.primaryColor)
++                }, action: { [weak self] c, _ in
++                    c?.dismiss(completion: {
++                        TransGramSettings.presentOutgoing(chat: peer.id.toInt64(), chatTitle: peer.compactDisplayTitle, changed: {
++                            self?.controller()?.requestLayout(transition: .immediate)
++                        })
++                    })
++                })))
++            }
++            items.append(.action(ContextMenuActionItem(text: "TransGram settings", icon: { theme in
++                return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Settings"), color: theme.contextMenu.primaryColor)
++            }, action: { c, _ in
++                c?.dismiss(completion: {
++                    TransGramSettings.present()
++                })
++            })))
++            
+             items.append(.separator)
+             
+             items.append(.action(ContextMenuActionItem(text: doNotTranslateTitle, icon: { theme in
+diff --git a/submodules/TelegramUI/Sources/AppDelegate.swift b/submodules/TelegramUI/Sources/AppDelegate.swift
+index 6444271d..d9749b30 100644
+--- a/submodules/TelegramUI/Sources/AppDelegate.swift
++++ b/submodules/TelegramUI/Sources/AppDelegate.swift
+@@ -308,7 +308,9 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         let appGroupName = "group.\(baseAppBundleId)"
+ 
+         let configuration = URLSessionConfiguration.background(withIdentifier: identifier)
+-        configuration.sharedContainerIdentifier = appGroupName
++        if FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName) != nil {
++            configuration.sharedContainerIdentifier = appGroupName
++        }
+         configuration.isDiscretionary = false
+         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
+         self.urlSessions.append(session)
+@@ -564,7 +566,13 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+         try! PasscodeEnvironment.shared.configure(PasscodeConfiguration(appGroupIdentifier: appGroupName, processRole: .mainApp, biometricKeychainService: walletBiometricKeychainService), privateAccessGroup: {
+             BuildConfig.keychainAccessGroup(baseAppBundleId: baseAppBundleId)
+         })
+-        let maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
++        var maybeAppGroupUrl = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupName)
++        if maybeAppGroupUrl == nil {
++            // Installed with a free Apple ID there may be no app group: keep the data in the app's own folder.
++            let ownUrl = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("AppGroup", isDirectory: true)
++            try? FileManager.default.createDirectory(at: ownUrl, withIntermediateDirectories: true)
++            maybeAppGroupUrl = ownUrl
++        }
+         
+         let buildConfig = BuildConfig(baseAppBundleId: baseAppBundleId)
+         self.buildConfig = buildConfig
+@@ -957,7 +965,7 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
+                 }
+             })
+         }, requestSiriAuthorization: { completion in
+-            if #available(iOS 10, *) {
++            if #available(iOS 10, *), buildConfig.isSiriEnabled {
+                 INPreferences.requestSiriAuthorization { status in
+                     if case .authorized = status {
+                         completion(true)
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+index bacb57f8..5ea07a10 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerLoadDisplayNode.swift
+@@ -58,6 +58,7 @@ import Markdown
+ import TelegramPermissionsUI
+ import Speak
+ import TranslateUI
++import TransGram
+ import TextProcessingScreen
+ import UniversalMediaPlayer
+ import WallpaperBackgroundNode
+@@ -695,11 +696,12 @@ extension ChatControllerImpl {
+             }
+         }
+         
+-        if #available(iOS 18.0, macCatalyst 26.0, *) {   // TranslationSession's availability
+-            if engineExperimentalInternalTranslationService == nil, let hostView = self.context.sharedContext.mainWindow?.hostView {
+-                let translationService = ExperimentalInternalTranslationServiceImpl(view: hostView.containerView)
+-                engineExperimentalInternalTranslationService = translationService
++        if engineExperimentalInternalTranslationService == nil {
++            var deviceTranslation: ExperimentalInternalTranslationService?
++            if #available(iOS 18.0, macCatalyst 26.0, *), let hostView = self.context.sharedContext.mainWindow?.hostView {   // TranslationSession's availability
++                deviceTranslation = ExperimentalInternalTranslationServiceImpl(view: hostView.containerView)
+             }
++            engineExperimentalInternalTranslationService = TransGramTranslationService(device: deviceTranslation)
+         }
+         
+         self.displayNode = ChatControllerNode(context: self.context, chatLocation: self.chatLocation, chatLocationContextHolder: self.chatLocationContextHolder, subject: self.subject, controllerInteraction: self.controllerInteraction!, chatPresentationInterfaceState: self.presentationInterfaceState, automaticMediaDownloadSettings: self.automaticMediaDownloadSettings, navigationBar: self.navigationBar, statusBar: self.statusBar, backgroundNode: self.chatBackgroundNode, ownsBackgroundNode: self.externalWallpaper == nil, controller: self)
+@@ -4656,7 +4658,7 @@ extension ChatControllerImpl {
+             switch translationConfiguration.manual {
+             case .system:
+                 if #available(iOS 18.0, *) {
+-                    useSystemTranslation = true
++                    useSystemTranslation = !transGramUnlocksTranslation
+                 }
+             default:
+                 break
+diff --git a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenTranslateScreen.swift b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenTranslateScreen.swift
+index be54d4dc..d7f0363e 100644
+--- a/submodules/TelegramUI/Sources/Chat/ChatControllerOpenTranslateScreen.swift
++++ b/submodules/TelegramUI/Sources/Chat/ChatControllerOpenTranslateScreen.swift
+@@ -7,6 +7,7 @@ import AccountContext
+ import TelegramUIPreferences
+ import TelegramNotices
+ import TranslateUI
++import TransGram
+ import UndoUI
+ import TextProcessingScreen
+ import ChatRichTextEditorComposer
+@@ -70,7 +71,7 @@ extension ChatControllerImpl {
+                 switch translationConfiguration.manual {
+                 case .system:
+                     if #available(iOS 18.0, *) {
+-                        useSystemTranslation = true
++                        useSystemTranslation = !transGramUnlocksTranslation
+                     }
+                 default:
+                     break
+diff --git a/submodules/TelegramUI/Sources/ChatController.swift b/submodules/TelegramUI/Sources/ChatController.swift
+index 51ea8df4..ce341d3e 100644
+--- a/submodules/TelegramUI/Sources/ChatController.swift
++++ b/submodules/TelegramUI/Sources/ChatController.swift
+@@ -64,6 +64,7 @@ import Markdown
+ import TelegramPermissionsUI
+ import Speak
+ import TranslateUI
++import TransGram
+ import UniversalMediaPlayer
+ import WallpaperBackgroundNode
+ import ChatListUI
+@@ -9201,11 +9202,54 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+         return .single(false)
+     }
+     
+-    func sendMessages(_ messages: [EnqueueMessage], media: Bool = false, postpone: Bool = false, commit: Bool = false, presentSchedulePickerInOverlay: Bool = false) {
++    /// TransGram: captions of photos, videos and files are translated like typed messages. Returns false when there are none.
++    private func transGramTranslateCaptions(_ messages: [EnqueueMessage], send: @escaping (_ messages: [EnqueueMessage], _ asIs: Bool) -> Void) -> Bool {
++        guard let peerId = self.chatLocation.peerId, peerId.namespace != Namespaces.Peer.SecretChat, let language = TransGramTranslator.outgoing(chat: peerId.toInt64()) else {
++            return false
++        }
++        var captions: [(index: Int, text: String)] = []
++        for i in 0 ..< messages.count {
++            if case let .message(text, _, _, mediaReference, _, _, _, _, _, _) = messages[i], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let media = mediaReference?.media, media is TelegramMediaImage || media is TelegramMediaFile {
++                captions.append((i, text))
++            }
++        }
++        if captions.isEmpty {
++            return false
++        }
++        transGramTranslate(context: self.context, peerId: peerId, threadId: self.chatLocation.threadId, texts: captions.map { $0.text }, toLang: language, completion: { result in
++            switch result {
++            case let .success(list):
++                var messages = messages
++                for (caption, translation) in zip(captions, list) where translation.text != caption.text {
++                    guard case let .message(_, attributes, inlineStickers, mediaReference, threadId, replyToMessageId, replyToStoryId, localGroupingKey, correlationId, bubbleUpEmojiOrStickersets) = messages[caption.index] else {
++                        continue
++                    }
++                    TransGramTranslator.rememberSent(translation.text, provider: translation.provider)
++                    // Bold, links and so on point at places in the typed text.
++                    messages[caption.index] = .message(text: translation.text, attributes: attributes.filter { !($0 is TextEntitiesMessageAttribute) }, inlineStickers: inlineStickers, mediaReference: mediaReference, threadId: threadId, replyToMessageId: replyToMessageId, replyToStoryId: replyToStoryId, localGroupingKey: localGroupingKey, correlationId: correlationId, bubbleUpEmojiOrStickersets: bubbleUpEmojiOrStickersets)
++                }
++                send(messages, true)
++            case let .failure(error):
++                TransGramSettings.presentSendFailure(error.message, sendAsTyped: {
++                    send(messages, true)
++                }, retry: {
++                    send(messages, false)
++                })
++            }
++        })
++        return true
++    }
++    
++    func sendMessages(_ messages: [EnqueueMessage], media: Bool = false, postpone: Bool = false, commit: Bool = false, presentSchedulePickerInOverlay: Bool = false, transGramAsIs: Bool = false) {
+         if case let .customChatContents(customChatContents) = self.subject {
+             customChatContents.enqueueMessages(messages: messages)
+             return
+         }
++        if !transGramAsIs, self.transGramTranslateCaptions(messages, send: { [weak self] messages, asIs in
++            self?.sendMessages(messages, media: media, postpone: postpone, commit: commit, presentSchedulePickerInOverlay: presentSchedulePickerInOverlay, transGramAsIs: asIs)
++        }) {
++            return
++        }
+         self.companionNoteOutgoing(messages)
+         
+         guard let peerId = self.chatLocation.peerId else {
+@@ -9264,7 +9308,7 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
+             } else {
+                 self.presentScheduleTimePicker(style: media ? .media : .default, dismissByTapOutside: false, presentInOverlay: presentSchedulePickerInOverlay, completion: { [weak self] result in
+                     if let strongSelf = self {
+-                        strongSelf.sendMessages(strongSelf.transformEnqueueMessages(messages, silentPosting: result.silentPosting, scheduleTime: result.time, repeatPeriod: result.repeatPeriod, postpone: postpone), commit: true)
++                        strongSelf.sendMessages(strongSelf.transformEnqueueMessages(messages, silentPosting: result.silentPosting, scheduleTime: result.time, repeatPeriod: result.repeatPeriod, postpone: postpone), commit: true, transGramAsIs: true)
+                     }
+                 })
+             }
+diff --git a/submodules/TelegramUI/Sources/ChatControllerContentData.swift b/submodules/TelegramUI/Sources/ChatControllerContentData.swift
+index bbfbf59c..c42e519d 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerContentData.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerContentData.swift
+@@ -14,6 +14,7 @@ import ChatListUI
+ import EmojiStatusComponent
+ import TelegramUIPreferences
+ import TranslateUI
++import TransGram
+ import TelegramNotices
+ import PeerInfoData
+ 
+@@ -2235,7 +2236,7 @@ extension ChatControllerImpl {
+                         if counterAndTimestamp.0 >= 3 {
+                             maybeSuggestPremium = true
+                         }
+-                        if (isPremium || maybeSuggestPremium || hasAutoTranslate) && !isHidden {
++                        if (transGramUnlocksTranslation || isPremium || maybeSuggestPremium || hasAutoTranslate) && !isHidden {
+                             return chatTranslationState(context: context, peerId: peerId, threadId: chatLocation.threadId)
+                             |> map { translationState -> ChatPresentationTranslationState? in
+                                 if let translationState, !translationState.fromLang.isEmpty && (translationState.fromLang != baseLanguageCode || translationState.isEnabled) {
+diff --git a/submodules/TelegramUI/Sources/ChatControllerNode.swift b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+index ea9b3ab6..d7c2d2ec 100644
+--- a/submodules/TelegramUI/Sources/ChatControllerNode.swift
++++ b/submodules/TelegramUI/Sources/ChatControllerNode.swift
+@@ -71,6 +71,8 @@ import PresentationDataUtils
+ import TextProcessingScreen
+ import Pasteboard
+ import UndoUI
++import TranslateUI
++import TransGram
+ import BrowserUI
+ import RichTextAttachmentScreen
+ import RichTextEditorCore
+@@ -699,6 +701,10 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+     }
+     
+     private var lastSendTimestamp = 0.0
++    /// The typed text TransGram is translating before it is sent.
++    private var transGramPendingText: String?
++    /// Set while a translated message is being sent, so it isn't translated again.
++    private var transGramSendsAsIs = false
+     
+     private var openStickersBeginWithEmoji: Bool = false
+     private var openStickersDisposable: Disposable?
+@@ -2045,7 +2051,7 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+                     theme: self.chatPresentationInterfaceState.theme,
+                     strings: self.chatPresentationInterfaceState.strings,
+                     info: TranslateHeaderPanelComponent.Info(
+-                        isPremium: self.chatPresentationInterfaceState.isPremium,
++                        isPremium: transGramUnlocksTranslation || self.chatPresentationInterfaceState.isPremium,
+                         isActive: translationState.isEnabled,
+                         fromLang: translationState.fromLang,
+                         toLang: translationState.toLang,
+@@ -5543,6 +5549,62 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+         }
+     }
+ 
++    /// TransGram: when this chat has a language for your own messages, translates the typed text, puts the translation in
++    /// the text field and calls `send`. Returns false when there is nothing to translate.
++    private func transGramTranslatesBeforeSending(_ interfaceState: ChatPresentationInterfaceState, send: @escaping () -> Void) -> Bool {
++        guard !self.transGramSendsAsIs, interfaceState.interfaceState.editMessage == nil, let textInputPanelNode = self.textInputPanelNode, let peerId = self.chatLocation.peerId, peerId.namespace != Namespaces.Peer.SecretChat, let language = TransGramTranslator.outgoing(chat: peerId.toInt64()) else {
++            return false
++        }
++        let typed = textInputPanelNode.text
++        let trimmed = typed.trimmingCharacters(in: .whitespacesAndNewlines)
++        if trimmed.isEmpty || trimmed.hasPrefix("/") {
++            return false
++        }
++        if self.transGramPendingText == typed {
++            return true
++        }
++        self.transGramPendingText = typed
++        
++        let sendAsIs: () -> Void = { [weak self] in
++            guard let self else {
++                return
++            }
++            self.transGramSendsAsIs = true
++            send()
++            self.transGramSendsAsIs = false
++        }
++        Queue.mainQueue().after(1.0, { [weak self] in
++            guard let self, self.transGramPendingText == typed else {
++                return
++            }
++            self.controllerInteraction.displayUndo(.info(title: nil, text: "Translating to \(TransGramTranslator.languageName(language))…", timeout: 2.0, customUndoText: nil))
++        })
++        transGramTranslate(context: self.context, peerId: peerId, threadId: self.chatLocation.threadId, texts: [trimmed], toLang: language, completion: { [weak self] result in
++            guard let self, self.transGramPendingText == typed else {
++                return
++            }
++            self.transGramPendingText = nil
++            // Changed or sent in the meantime: leave it alone.
++            guard let textInputPanelNode = self.textInputPanelNode, textInputPanelNode.text == typed else {
++                return
++            }
++            switch result {
++            case let .success(list):
++                guard let translation = list.first else {
++                    return
++                }
++                TransGramTranslator.rememberSent(translation.text, provider: translation.provider)
++                if translation.text != trimmed {
++                    textInputPanelNode.text = translation.text
++                }
++                sendAsIs()
++            case let .failure(error):
++                TransGramSettings.presentSendFailure(error.message, sendAsTyped: sendAsIs, retry: send)
++            }
++        })
++        return true
++    }
++    
+     func sendCurrentMessage(silentPosting: Bool? = nil, scheduleTime: Int32? = nil, repeatPeriod: Int32? = nil, postpone: Bool = false, messageEffect: ChatSendMessageEffect? = nil, sendWithoutFormatting: Bool = false, completion: @escaping () -> Void = {}) {
+         guard let textInputPanelNode = self.inputPanelNode as? ChatTextInputPanelNode else {
+             return
+@@ -5574,6 +5636,12 @@ class ChatControllerNode: ASDisplayNode, ASScrollViewDelegate {
+                 return
+             }
+             
++            if self.transGramTranslatesBeforeSending(effectivePresentationInterfaceState, send: { [weak self] in
++                self?.sendCurrentMessage(silentPosting: silentPosting, scheduleTime: scheduleTime, repeatPeriod: repeatPeriod, postpone: postpone, messageEffect: messageEffect, sendWithoutFormatting: sendWithoutFormatting, completion: completion)
++            }) {
++                return
++            }
++            
+             var messages: [EnqueueMessage] = []
+             
+             let effectiveInputText: NSAttributedString
+diff --git a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
+index 8ca5944c..8733fcd7 100644
+--- a/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
++++ b/submodules/TelegramUI/Sources/ChatHistoryListNode.swift
+@@ -23,6 +23,7 @@ import ChatPresentationInterfaceState
+ import TelegramNotices
+ import ChatControllerInteraction
+ import TranslateUI
++import TransGram
+ import ChatHistoryEntry
+ import ChatOverscrollControl
+ import ChatInputPanelNode
+@@ -2480,7 +2481,7 @@ public final class ChatHistoryListNodeImpl: ASDisplayNode, ChatHistoryNode, Chat
+                 )
+                 
+                 var translateToLanguage: (fromLang: String, toLang: String)?
+-                if let translationState, (isPremium || autoTranslate)  && translationState.isEnabled {
++                if let translationState, (transGramUnlocksTranslation || isPremium || autoTranslate) && translationState.isEnabled {
+                     var languageCode = translationState.toLang ?? chatPresentationData.strings.baseLanguageCode
+                     let rawSuffix = "-raw"
+                     if languageCode.hasSuffix(rawSuffix) {
+diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+index 43adb0dd..30c88909 100644
+--- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
++++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
+@@ -25,6 +25,7 @@ import TelegramNotices
+ import ReactionListContextMenuContent
+ import TelegramUIPreferences
+ import TranslateUI
++import TransGram
+ import DebugSettingsUI
+ import ChatPresentationInterfaceState
+ import Pasteboard
+@@ -1515,6 +1516,20 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+                     })))
+                 }
+                 
++                if let peerId = chatPresentationInterfaceState.chatLocation.peerId, peerId.namespace != Namespaces.Peer.SecretChat {
++                    let outgoing = TransGramTranslator.outgoing(chat: peerId.toInt64())
++                    actions.append(.action(ContextMenuActionItem(text: "Translate my messages" + (outgoing.flatMap { ": " + TransGramTranslator.languageName($0) } ?? "…"), icon: { theme in
++                        return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Translate"), color: theme.actionSheet.primaryTextColor)
++                    }, action: { c, _ in
++                        let chatTitle = chatPresentationInterfaceState.renderedPeer?.chatMainPeer.flatMap(EnginePeer.init)?.compactDisplayTitle
++                        c?.dismiss(completion: {
++                            TransGramSettings.presentOutgoing(chat: peerId.toInt64(), chatTitle: chatTitle, changed: {
++                                interfaceInteraction.requestLayout(.immediate)
++                            })
++                        })
++                    })))
++                }
++                
+                 if isSpeakSelectionEnabled() && !messageText.isEmpty {
+                     actions.append(.action(ContextMenuActionItem(text: chatPresentationInterfaceState.strings.Conversation_ContextMenuSpeak, icon: { theme in
+                         return generateTintedImage(image: UIImage(bundleImageName: "Chat/Context Menu/Message"), color: theme.actionSheet.primaryTextColor)
+diff --git a/submodules/TelegramUIPreferences/Sources/TranslationSettings.swift b/submodules/TelegramUIPreferences/Sources/TranslationSettings.swift
+index 603330e1..0c03064c 100644
+--- a/submodules/TelegramUIPreferences/Sources/TranslationSettings.swift
++++ b/submodules/TelegramUIPreferences/Sources/TranslationSettings.swift
+@@ -10,7 +10,7 @@ public struct TranslationSettings: Codable, Equatable {
+     public var translateToLanguage: String?
+     
+     public static var defaultSettings: TranslationSettings {
+-        return TranslationSettings(showTranslate: false, translateChats: true, ignoredLanguages: nil, translateToLanguage: nil)
++        return TranslationSettings(showTranslate: true, translateChats: true, ignoredLanguages: nil, translateToLanguage: nil)
+     }
+     
+     init(showTranslate: Bool, translateChats: Bool, ignoredLanguages: [String]?, translateToLanguage: String?) {
+@@ -23,7 +23,7 @@ public struct TranslationSettings: Codable, Equatable {
+     public init(from decoder: Decoder) throws {
+         let container = try decoder.container(keyedBy: StringCodingKey.self)
+ 
+-        self.showTranslate = try container.decodeIfPresent(Bool.self, forKey: "showTranslate") ?? false
++        self.showTranslate = try container.decodeIfPresent(Bool.self, forKey: "showTranslate") ?? true
+         self.translateChats = try container.decodeIfPresent(Bool.self, forKey: "translateChats") ?? true
+         self.ignoredLanguages = try container.decodeIfPresent([String].self, forKey: "ignoredLanguages")
+         self.translateToLanguage = try container.decodeIfPresent(String.self, forKey: "translateToLanguage")
+diff --git a/submodules/TranslateUI/BUILD b/submodules/TranslateUI/BUILD
+index 2a4bd926..4308676c 100644
+--- a/submodules/TranslateUI/BUILD
++++ b/submodules/TranslateUI/BUILD
+@@ -40,6 +40,7 @@ swift_library(
+         "//submodules/TelegramUI/Components/PlainButtonComponent",
+         "//submodules/TelegramUI/Components/ButtonComponent",
+         "//submodules/TextFormat",
++        "//submodules/TransGram",
+         "//submodules/Pasteboard",
+         "//submodules/TelegramUI/Components/TranslationLanguagesContextMenuContent",
+     ],
+diff --git a/submodules/TranslateUI/Sources/ChatTranslation.swift b/submodules/TranslateUI/Sources/ChatTranslation.swift
+index c2ffdda5..218ac671 100644
+--- a/submodules/TranslateUI/Sources/ChatTranslation.swift
++++ b/submodules/TranslateUI/Sources/ChatTranslation.swift
+@@ -289,19 +289,14 @@ public func translateMessageIds(context: AccountContext, messageIds: [EngineMess
+             }
+         }
+         
+-        let translationConfiguration = TranslationConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+-        var enableLocalIfPossible = false
+-        switch translationConfiguration.auto {
+-        case .system:
+-            if #available(iOS 18.0, *) {
+-                enableLocalIfPossible = true
++        // TransGram: always its own translators (`TransGramTranslationService`), never Telegram's premium one.
++        let threadId = messageIdsToTranslate.last.flatMap { transaction.getMessage($0) }?.threadId
++        return transGramPrepareContext(context: context, peerId: messageIdsToTranslate.last?.peerId, threadId: threadId)
++        |> mapToSignal { _ -> Signal<Never, NoError> in
++            return context.engine.messages.translateMessages(messageIds: messageIdsToTranslate, fromLang: fromLang ?? "", toLang: toLang, enableLocalIfPossible: true)
++            |> `catch` { _ -> Signal<Never, NoError> in
++                return .complete()
+             }
+-        default:
+-            break
+-        }
+-        return context.engine.messages.translateMessages(messageIds: messageIdsToTranslate, fromLang: fromLang, toLang: toLang, enableLocalIfPossible: enableLocalIfPossible)
+-        |> `catch` { _ -> Signal<Never, NoError> in
+-            return .complete()
+         }
+     } |> switchToLatest
+ }
+diff --git a/submodules/TranslateUI/Sources/Translate.swift b/submodules/TranslateUI/Sources/Translate.swift
+index 604d8874..7f6e941c 100644
+--- a/submodules/TranslateUI/Sources/Translate.swift
++++ b/submodules/TranslateUI/Sources/Translate.swift
+@@ -8,6 +8,7 @@ import TelegramCore
+ import SwiftUI
+ import Translation
+ import Combine
++import TransGram
+ 
+ // Incuding at least one Objective-C class in a swift file ensures that it doesn't get stripped by the linker
+ private final class LinkHelperClass: NSObject {
+@@ -173,6 +174,9 @@ public func normalizeTranslationLanguage(_ code: String) -> String {
+ }
+ 
+ public func canTranslateChats(context: AccountContext) -> Bool {
++    if transGramUnlocksTranslation {
++        return true
++    }
+     let translationConfiguration = TranslationConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+     var chatTranslationAvailable = true
+     switch translationConfiguration.auto {
+@@ -195,7 +199,7 @@ public func canTranslateText(context: AccountContext, text: String, showTranslat
+     }
+ 
+     let translationConfiguration = TranslationConfiguration.with(appConfiguration: context.currentAppConfiguration.with { $0 })
+-    var translateButtonAvailable = false
++    var translateButtonAvailable = transGramUnlocksTranslation
+     switch translationConfiguration.manual {
+     case .enabled, .alternative:
+         translateButtonAvailable = true
