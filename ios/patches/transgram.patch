@@ -19,6 +19,18 @@ index 549dd26c..91abe017 100644
          #endif
          return query
      }
+diff --git a/submodules/Postbox/AllowedPostboxAccess.txt b/submodules/Postbox/AllowedPostboxAccess.txt
+index ef59f085..ca6da38a 100644
+--- a/submodules/Postbox/AllowedPostboxAccess.txt
++++ b/submodules/Postbox/AllowedPostboxAccess.txt
+@@ -232,6 +232,7 @@ submodules/TelegramUniversalVideoContent/Sources/PlatformVideoContent.swift
+ submodules/TemporaryCachedPeerDataManager/Sources/ChannelMemberCategoryListContext.swift
+ submodules/TemporaryCachedPeerDataManager/Sources/PeerChannelMemberCategoriesContextsManager.swift
+ submodules/TranslateUI/Sources/ChatTranslation.swift
++submodules/TranslateUI/Sources/TransGramTranslation.swift
+ submodules/UndoUI/Sources/UndoOverlayControllerNode.swift
+ submodules/WallpaperBackgroundNode/Sources/WallpaperBackgroundNode.swift
+ submodules/WallpaperResources/Sources/WallpaperResources.swift
 diff --git a/submodules/SettingsUI/BUILD b/submodules/SettingsUI/BUILD
 index 026ef03b..bda31240 100644
 --- a/submodules/SettingsUI/BUILD
