@@ -93,3 +93,16 @@ jobs:
         with:
           name: TransGram-iPhone
           path: TransGram.ipa
+
+      # A pre-release, so the Android app stays the repository's "latest" release.
+      - name: Publish as ios-latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s\n' "TransGram for iPhone (test build ${{ github.run_number }}). Unsigned: install it from Windows or a Mac with Sideloadly and a free Apple ID (iOS 15 or newer)." > /tmp/notes.md
+          if gh release view ios-latest >/dev/null 2>&1; then
+            gh release upload ios-latest TransGram.ipa --clobber
+            gh release edit ios-latest --prerelease --notes-file /tmp/notes.md
+          else
+            gh release create ios-latest TransGram.ipa --prerelease --target "$GITHUB_SHA" --title "TransGram for iPhone (test)" --notes-file /tmp/notes.md
+          fi
