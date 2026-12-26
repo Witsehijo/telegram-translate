@@ -692,10 +692,18 @@ index 8ca5944c..8733fcd7 100644
                      let rawSuffix = "-raw"
                      if languageCode.hasSuffix(rawSuffix) {
 diff --git a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
-index 43adb0dd..30c88909 100644
+index 43adb0dd..c25f6c4d 100644
 --- a/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
 +++ b/submodules/TelegramUI/Sources/ChatInterfaceStateContextMenus.swift
-@@ -25,6 +25,7 @@ import TelegramNotices
+@@ -9,6 +9,7 @@ import MobileCoreServices
+ import TelegramVoip
+ import OverlayStatusController
+ import AccountContext
++import LocalizedPeerData
+ import ContextUI
+ import LegacyUI
+ import AppBundle
+@@ -25,6 +26,7 @@ import TelegramNotices
  import ReactionListContextMenuContent
  import TelegramUIPreferences
  import TranslateUI
@@ -703,7 +711,7 @@ index 43adb0dd..30c88909 100644
  import DebugSettingsUI
  import ChatPresentationInterfaceState
  import Pasteboard
-@@ -1515,6 +1516,20 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
+@@ -1515,6 +1517,20 @@ func contextMenuForChatPresentationInterfaceState(chatPresentationInterfaceState
                      })))
                  }
                  
@@ -747,14 +755,15 @@ index 603330e1..0c03064c 100644
          self.ignoredLanguages = try container.decodeIfPresent([String].self, forKey: "ignoredLanguages")
          self.translateToLanguage = try container.decodeIfPresent(String.self, forKey: "translateToLanguage")
 diff --git a/submodules/TranslateUI/BUILD b/submodules/TranslateUI/BUILD
-index 2a4bd926..4308676c 100644
+index 2a4bd926..7dbc1b2b 100644
 --- a/submodules/TranslateUI/BUILD
 +++ b/submodules/TranslateUI/BUILD
-@@ -40,6 +40,7 @@ swift_library(
+@@ -40,6 +40,8 @@ swift_library(
          "//submodules/TelegramUI/Components/PlainButtonComponent",
          "//submodules/TelegramUI/Components/ButtonComponent",
          "//submodules/TextFormat",
 +        "//submodules/TransGram",
++        "//submodules/LocalizedPeerData",
          "//submodules/Pasteboard",
          "//submodules/TelegramUI/Components/TranslationLanguagesContextMenuContent",
      ],

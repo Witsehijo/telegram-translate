@@ -3,6 +3,7 @@ import NaturalLanguage
 import SwiftSignalKit
 import TelegramCore
 import AccountContext
+import LocalizedPeerData
 import TransGram
 
 // Connects TransGram's translators (submodules/TransGram) to Telegram's chats.
