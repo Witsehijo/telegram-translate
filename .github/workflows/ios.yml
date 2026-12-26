@@ -1,0 +1,95 @@
+name: Build TransGram for iPhone
+on:
+  push:
+    branches: [ios-app]
+    paths: ['ios/**', '.github/workflows/ios.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: ios-build
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 355
+    env:
+      SRC: /Users/Shared/telegram-ios
+      CACHE: /Users/Shared/bazel-cache
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          df -h /System/Volumes/Data
+          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
+          KEEP=$(realpath /Applications/Xcode_27.1.app)
+          for x in /Applications/Xcode*.app; do
+            [ -L "$x" ] && continue
+            [ "$(realpath "$x")" = "$KEEP" ] || sudo rm -rf "$x"
+          done
+          sudo rm -rf ~/Library/Android /usr/local/share/dotnet ~/.dotnet || true
+          xcrun simctl delete all || true
+          xcodebuild -version
+          df -h /System/Volumes/Data
+
+      - name: Fetch Telegram for iOS and apply TransGram's changes
+        run: |
+          sudo mkdir -p "$SRC" "$CACHE" && sudo chown -R "$USER" "$SRC" "$CACHE"
+          bash ios/scripts/fetch.sh "$SRC"
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: /Users/Shared/bazel-cache
+          key: ios-bazel-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ios-bazel-
+
+      - name: Build
+        env:
+          TG_API_ID: ${{ secrets.TG_API_ID }}
+          TG_API_HASH: ${{ secrets.TG_API_HASH }}
+        run: |
+          set -o pipefail
+          cd "$SRC"
+          python3 - <<'PY'
+          import json, os
+          c = json.load(open('build-system/appstore-configuration.json'))
+          assert os.environ['TG_API_ID'] and os.environ['TG_API_HASH'], 'TG_API_ID / TG_API_HASH secrets are missing'
+          c.update(api_id=os.environ['TG_API_ID'], api_hash=os.environ['TG_API_HASH'], enable_siri=False, enable_icloud=False)
+          json.dump(c, open('/tmp/transgram.json', 'w'))
+          PY
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          # stop after 5 h so the cache is still saved; the next run continues from there
+          perl -e 'alarm shift; exec @ARGV' 18000 \
+            python3 -u build-system/Make/Make.py --overrideXcodeVersion --cacheDir "$CACHE" build \
+              --configurationPath=/tmp/transgram.json \
+              --codesigningInformationPath=build-system/fake-codesigning \
+              --configuration=release_arm64 \
+              --buildNumber="${{ github.run_number }}" --continueOnError 2>&1 | tee /tmp/build.log | grep -vE '^\[[0-9,]+ / [0-9,]+\]' 
+
+      - name: Errors
+        if: failure()
+        run: |
+          grep -nE 'error:|ERROR:|FAILED' /tmp/build.log | head -80 || true
+          tail -5 /tmp/build.log
+          df -h /System/Volumes/Data
+
+      - name: Stop bazel and trim the cache
+        if: always()
+        run: |
+          pkill -f bazel || true
+          du -sh "$CACHE" || true
+
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: /Users/Shared/bazel-cache
+          key: ios-bazel-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Package
+        run: python3 ios/scripts/package.py "$SRC/bazel-bin/Telegram/Telegram.ipa" "$PWD/TransGram.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TransGram-iPhone
+          path: TransGram.ipa
