@@ -453,6 +453,10 @@ public class WitseTranslate {
 
     /** context: recent chat lines ("Me: …", "Anna: …"), oldest first; only the AI translator uses them. */
     public static ArrayList<Result> translateWith(int svc, ArrayList<String> todo, String t, ArrayList<String> context) throws Exception {
+        return translateWith(svc, todo, t, context, AI_TIMEOUT_MS);
+    }
+
+    private static ArrayList<Result> translateWith(int svc, ArrayList<String> todo, String t, ArrayList<String> context, int aiTimeoutMs) throws Exception {
         ArrayList<Result> done;
         switch (svc) {
             case SVC_DEEPL:
@@ -465,7 +469,7 @@ public class WitseTranslate {
             case SVC_MOBILE: done = eachOf(todo, t, SVC_MOBILE); break;
             case SVC_AZURE: done = azure(todo, t); break;
             case SVC_GCLOUD: done = googleCloud(todo, t); break;
-            case SVC_AI: done = ai(todo, t, context); break;
+            case SVC_AI: done = ai(todo, t, context, aiTimeoutMs); break;
             case SVC_LIBRE: done = libre(todo, t); break;
             case SVC_LINGVA: done = eachOf(todo, t, SVC_LINGVA); break;
             default: done = WitseOnDevice.translate(todo, t); break;
@@ -655,14 +659,17 @@ public class WitseTranslate {
         Exception last = null;
         boolean waiting = false, offline = false;
         ArrayList<Result> done = null;
-        for (int svc : order()) {
+        final int[] order = order();
+        // with another translator to fall back on, don't wait long for a slow (overloaded) AI model
+        final int aiTimeoutMs = order.length > 1 ? aiPatienceMs(todo) : AI_TIMEOUT_MS;
+        for (int svc : order) {
             if (offline && svc != SVC_DEVICE) continue; // no internet: only the phone itself can still translate
             if (System.currentTimeMillis() < cooldownUntil[svc]) {
                 waiting = true;
                 continue;
             }
             try {
-                done = translateWith(svc, todo, t, context);
+                done = translateWith(svc, todo, t, context, aiTimeoutMs);
                 cooldownStep[svc] = 0;
                 break;
             } catch (Exception e) {
@@ -1219,8 +1226,28 @@ public class WitseTranslate {
         }
     }
 
+    // AI models can take a while (thinking, long batches)
+    private static final int AI_TIMEOUT_MS = 60_000;
+
+    /** How long to wait for the AI before the next translator takes over: 8 s for a short message, up to 30 s for long batches. */
+    static int aiPatienceMs(ArrayList<String> texts) {
+        int chars = 0;
+        for (String s : texts) chars += s.length();
+        return Math.min(30_000, 8_000 + Math.max(0, chars - 300) * 10);
+    }
+
+    /** Models that turned out to refuse "minimal" thinking (until the app restarts). */
+    private static final java.util.Set<String> noMinimalThinking = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    /** The least thinking a Gemini model supports; it can't be switched off completely. */
+    static String geminiEffort(String model) {
+        final boolean minimal = model.contains("flash-lite") || model.startsWith("gemini-3-flash")
+            || model.startsWith("gemini-3.5-flash") || model.startsWith("gemini-3.6-flash");
+        return minimal && !noMinimalThinking.contains(model) ? "minimal" : "low";
+    }
+
     /** An AI model translates the whole batch as a JSON array, with the recent chat as context. */
-    private static ArrayList<Result> ai(ArrayList<String> texts, String target, ArrayList<String> context) throws Exception {
+    private static ArrayList<Result> ai(ArrayList<String> texts, String target, ArrayList<String> context, int timeoutMs) throws Exception {
         final String kind = getSetting("ai_kind");
         String model = getSetting("ai_model");
         if ("gemini".equals(kind) && model.startsWith("gemini-2.")) {
@@ -1252,7 +1279,7 @@ public class WitseTranslate {
             HttpURLConnection conn = (HttpURLConnection) new URL(base + "/v1/messages").openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(10000);
-            conn.setReadTimeout(60000);
+            conn.setReadTimeout(timeoutMs);
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json");
             conn.setRequestProperty("x-api-key", key);
@@ -1277,14 +1304,24 @@ public class WitseTranslate {
                 .put("messages", new JSONArray()
                     .put(new JSONObject().put("role", "system").put("content", instructions))
                     .put(new JSONObject().put("role", "user").put("content", userContent)));
-            if ("gemini".equals(kind)) {
-                payload.put("reasoning_effort", "low"); // Gemini 3 always "thinks" first; keep that short for chat messages
+            final boolean gemini = "gemini".equals(kind);
+            if (gemini) {
+                payload.put("reasoning_effort", geminiEffort(model));
             } else {
                 payload.put("temperature", 0);
             }
-            // AI models can take a while (thinking, long batches): give them up to 60 s instead of 10
-            JSONObject res = new JSONObject(post(base + "/chat/completions", "application/json", payload.toString(),
-                TextUtils.isEmpty(key) ? null : "Bearer " + key, "AI model", 60000));
+            final String url = base + "/chat/completions", auth = TextUtils.isEmpty(key) ? null : "Bearer " + key;
+            String answer;
+            try {
+                answer = post(url, "application/json", payload.toString(), auth, "AI model", timeoutMs);
+            } catch (HttpError e) {
+                if (e.code != 400 || !gemini || !"minimal".equals(payload.optString("reasoning_effort"))) throw e;
+                // this model may not know "minimal": ask once more with "low", and remember it if that works
+                payload.put("reasoning_effort", "low");
+                answer = post(url, "application/json", payload.toString(), auth, "AI model", timeoutMs);
+                noMinimalThinking.add(model);
+            }
+            JSONObject res = new JSONObject(answer);
             reply = res.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
         }
         reply = reply.replaceAll("(?s)<think>.*?</think>", ""); // some open models write their reasoning first
