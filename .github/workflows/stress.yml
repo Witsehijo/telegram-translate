@@ -46,7 +46,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build x86_64 APK for the emulator
-        run: ./gradlew :TMessagesProj_App:assembleAfatRelease -PwitseAbi=x86_64 -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
+        run: ./gradlew :TMessagesProj_App:assembleAfatRelease -PwitseAbi=x86_64 -PwitseBuild=1 -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
 
       - name: Enable KVM
         run: |
@@ -63,7 +63,10 @@ jobs:
           ram-size: 4096M
           disable-animations: true
           emulator-options: -no-window -no-snapshot -noaudio -no-boot-anim -gpu swiftshader_indirect
-          script: bash .github/scripts/stress.sh
+          # build 1 is older than any release, so the updater must offer the published one; stress.sh then goes offline
+          script: |
+            bash .github/scripts/update.sh
+            bash .github/scripts/stress.sh
 
       - uses: actions/upload-artifact@v4
         if: always()

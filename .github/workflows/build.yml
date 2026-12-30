@@ -61,7 +61,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
 
       - name: Build APK
-        run: ./gradlew :TMessagesProj_App:assembleAfatRelease --stacktrace -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
+        run: ./gradlew :TMessagesProj_App:assembleAfatRelease -PwitseBuild=${{ github.run_number }} --stacktrace -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
 
       - name: Publish APK as the 'latest' release
         env:
@@ -69,8 +69,18 @@ jobs:
         run: |
           APK=$(find TMessagesProj_App/build/outputs/apk -name '*.apk' | head -1)
           cp "$APK" TransGram.apk
+          # update.json is what the app's updater reads (WitseUpdate.java). What's new: the commits since the previous release.
+          PREV=$(gh release download latest -p update.json -O - | jq -r .commit) || PREV=""
+          CHANGES=""
+          if [ -n "$PREV" ]; then
+            CHANGES=$(gh api "repos/$GITHUB_REPOSITORY/compare/$PREV...$GITHUB_SHA" --jq '.commits | reverse | .[:15][].commit.message | split("\n")[0]') || CHANGES=""
+          fi
+          [ -n "$CHANGES" ] || CHANGES=$(git log -1 --format=%s)
+          jq -n --argjson build "$GITHUB_RUN_NUMBER" --arg commit "$GITHUB_SHA" --argjson size "$(stat -c %s TransGram.apk)" \
+            --arg sha256 "$(sha256sum TransGram.apk | cut -d' ' -f1)" --arg changes "$CHANGES" \
+            '{build: $build, commit: $commit, size: $size, sha256: $sha256, changes: ($changes | split("\n"))}' | tee update.json
           gh release delete latest --yes --cleanup-tag || true
-          gh release create latest TransGram.apk --title "TransGram (latest build)" --notes "Built from ${GITHUB_SHA::7}. Open this page on your phone and tap TransGram.apk to install."
+          gh release create latest TransGram.apk update.json --title "TransGram (latest build)" --notes "Build ${GITHUB_RUN_NUMBER}, from ${GITHUB_SHA::7}. Open this page on your phone and tap TransGram.apk to install, or update from within the app."
 
       - uses: actions/upload-artifact@v4
         if: always()

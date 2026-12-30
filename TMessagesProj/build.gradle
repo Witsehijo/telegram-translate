@@ -159,6 +159,9 @@ android {
     defaultConfig {
         minSdk 23
 
+        // witse: the "Build TransGram APK" run number, compared with the release's update.json; 0 switches updates off
+        buildConfigField "int", "WITSE_BUILD", (project.findProperty("witseBuild") ?: "0").toString()
+
         vectorDrawables.generatedDensities = ['mdpi', 'hdpi', 'xhdpi', 'xxhdpi']
 
         multiDexEnabled true

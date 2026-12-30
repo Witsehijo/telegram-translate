@@ -21,6 +21,7 @@ import org.telegram.messenger.SharedConfig;
 import org.telegram.messenger.Utilities;
 import org.telegram.messenger.WitseTranslate;
 import org.telegram.messenger.WitseUI;
+import org.telegram.messenger.WitseUpdate;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.Theme;
 import org.telegram.ui.Components.BulletinFactory;
@@ -41,7 +42,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
     private static final int ID_COMPACT = 20, ID_BIG_EMOJI = 21, ID_BOLD_FONT = 22, ID_SECONDS = 23;
     private static final int ID_HIDE_STORIES = 30, ID_HIDE_PREMIUM = 31, ID_HIDE_PHONE = 32;
     private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44, ID_CLEAR_CACHE = 45, ID_LABELS = 46, ID_AI = 47;
-    private static final int ID_RESET = 50;
+    private static final int ID_RESET = 50, ID_UPDATE = 51;
 
     private static final int[] PALETTE = {
         0xFFE53935, 0xFFD81B60, 0xFF8E24AA, 0xFF5E35B1, 0xFF3949AB, 0xFF1E88E5,
@@ -86,6 +87,13 @@ public class TransGramSettingsActivity extends UniversalFragment {
 
     @Override
     protected void fillItems(ArrayList<UItem> items, UniversalAdapter adapter) {
+        if (WitseUpdate.BUILD > 0) {
+            final int newer = WitseUpdate.availableBuild();
+            items.add(UItem.asHeader("Updates"));
+            items.add(UItem.asButton(ID_UPDATE, R.drawable.msg_download, newer > 0 ? "Update to build " + newer : "Check for updates", "Build " + WitseUpdate.BUILD));
+            items.add(UItem.asShadow(null));
+        }
+
         items.add(UItem.asHeader("Colors"));
         items.add(UItem.asButton(ID_COLOR_OUT, R.drawable.msg_palette, "My message bubbles", colorValue(WitseUI.COLOR_OUT_BUBBLE)));
         items.add(UItem.asButton(ID_COLOR_IN, R.drawable.msg_palette, "Their message bubbles", colorValue(WitseUI.COLOR_IN_BUBBLE)));
@@ -198,6 +206,9 @@ public class TransGramSettingsActivity extends UniversalFragment {
             case ID_VOICE_LANG:
                 pickVoiceLanguage();
                 return;
+            case ID_UPDATE:
+                checkUpdate();
+                return;
             case ID_RESET:
                 confirmReset();
                 return;
@@ -216,6 +227,26 @@ public class TransGramSettingsActivity extends UniversalFragment {
     public void onResume() {
         super.onResume();
         if (listView != null) listView.adapter.update(false); // DeepL key may have changed
+    }
+
+    // ---- updates ----
+
+    private void checkUpdate() {
+        if (WitseUpdate.isDownloading()) {
+            BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "Downloading the update…").show();
+            return;
+        }
+        WitseUpdate.check(result -> {
+            if (getParentActivity() == null || listView == null) return;
+            refresh();
+            if (result == WitseUpdate.AVAILABLE) {
+                WitseUpdate.showPopup(getParentActivity());
+            } else if (result == WitseUpdate.UP_TO_DATE) {
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.info, "You have the latest build").show();
+            } else {
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.error, "Couldn't check for updates. Try again later.").show();
+            }
+        });
     }
 
     // ---- translators ----
