@@ -10,7 +10,7 @@ import android.widget.FrameLayout;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
-import org.telegram.tgnet.TLRPC;
+import org.telegram.tlgen.TLGen_User;
 import org.telegram.ui.ActionBar.AlertDialog;
 import org.telegram.ui.ActionBar.BaseFragment;
 import org.telegram.ui.ActionBar.Theme;
@@ -1213,7 +1213,7 @@ public class WitseTranslate {
                 if (m.isOutOwner()) {
                     who = "Me";
                 } else {
-                    TLRPC.User u = MessagesController.getInstance(m.currentAccount).getUser(m.getSenderId());
+                    TLGen_User u = MessagesController.getInstance(m.currentAccount).getUser(m.getSenderId());
                     who = u != null && !TextUtils.isEmpty(u.first_name) ? u.first_name : "Them";
                 }
                 lines.add(who + ": " + text.replace('\n', ' '));

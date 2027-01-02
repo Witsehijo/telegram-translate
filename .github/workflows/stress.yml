@@ -45,6 +45,9 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - name: Compile the Java code first, so a bad merge fails in minutes
+        run: ./gradlew :TMessagesProj:compileReleaseJavaWithJavac -PwitseAbi=x86_64 -PwitseBuild=1 -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
+
       - name: Build x86_64 APK for the emulator
         run: ./gradlew :TMessagesProj_App:assembleAfatRelease -PwitseAbi=x86_64 -PwitseBuild=1 -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
 

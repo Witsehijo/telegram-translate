@@ -50,12 +50,14 @@ public class WitseUpdate {
         final int build;
         final long size;
         final String sha256, changes;
+        final String telegram; // the Telegram version the build is based on; empty in older releases
 
         Info(String json) throws Exception {
             JSONObject o = new JSONObject(json);
             build = o.getInt("build");
             size = o.getLong("size");
             sha256 = o.getString("sha256");
+            telegram = o.optString("telegram");
             StringBuilder sb = new StringBuilder();
             JSONArray list = o.optJSONArray("changes");
             for (int i = 0; list != null && i < list.length(); i++) sb.append(i == 0 ? "" : "\n").append("• ").append(list.getString(i));
@@ -218,6 +220,30 @@ public class WitseUpdate {
         }
     }
 
+    /** "Update" on a message this version can't show. False in builds made elsewhere: Telegram's own button goes on. */
+    public static boolean checkFromCard() {
+        if (BUILD <= 0) return false;
+        if (isDownloading()) {
+            message("The update is being downloaded.");
+            return true;
+        }
+        check(result -> {
+            if (result == AVAILABLE) {
+                showPopup(LaunchActivity.instance);
+            } else if (result == UP_TO_DATE) {
+                message("You have the newest TransGram (Telegram " + BuildVars.BUILD_VERSION_STRING + "). This message needs a newer Telegram version. You'll get a notification when TransGram has it.");
+            } else {
+                message("Couldn't check for updates. Check your connection and try again.");
+            }
+        });
+        return true;
+    }
+
+    /** The Telegram version the update brings, or null when it's the same as this build's. */
+    private static String newTelegram() {
+        return latest == null || latest.telegram.isEmpty() || latest.telegram.equals(BuildVars.BUILD_VERSION_STRING) ? null : latest.telegram;
+    }
+
     // ---- downloading ----
 
     public static void startDownload() {
@@ -330,7 +356,7 @@ public class WitseUpdate {
         prefs().edit().putInt("announced", latest.build).apply();
         final boolean ready = getFile() != null;
         AlertDialog.Builder b = new AlertDialog.Builder(activity);
-        b.setTitle("TransGram update");
+        b.setTitle(newTelegram() != null ? "New Telegram version: " + newTelegram() : "TransGram update");
         b.setMessage("Build " + latest.build + " is available (" + AndroidUtilities.formatFileSize(latest.size) + "). You have build " + BUILD + "."
             + (latest.changes.isEmpty() ? "" : "\n\nWhat's new:\n" + latest.changes));
         b.setPositiveButton(ready ? "Install" : "Update now", (d, w) -> startDownload());
@@ -392,7 +418,7 @@ public class WitseUpdate {
             final Intent open = new Intent(context, LaunchActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
             NotificationManagerCompat.from(context).notify(NOTIFICATION_ID, new NotificationCompat.Builder(context, NotificationsController.OTHER_NOTIFICATIONS_CHANNEL)
                 .setSmallIcon(R.drawable.notification)
-                .setContentTitle("TransGram update available")
+                .setContentTitle(newTelegram() != null ? "TransGram now has Telegram " + newTelegram() : "TransGram update available")
                 .setContentText("Build " + latest.build + ". Tap to update.")
                 .setContentIntent(PendingIntent.getActivity(context, NOTIFICATION_ID, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
                 .setAutoCancel(true)

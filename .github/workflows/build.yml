@@ -78,7 +78,8 @@ jobs:
           [ -n "$CHANGES" ] || CHANGES=$(git log -1 --format=%s)
           jq -n --argjson build "$GITHUB_RUN_NUMBER" --arg commit "$GITHUB_SHA" --argjson size "$(stat -c %s TransGram.apk)" \
             --arg sha256 "$(sha256sum TransGram.apk | cut -d' ' -f1)" --arg changes "$CHANGES" \
-            '{build: $build, commit: $commit, size: $size, sha256: $sha256, changes: ($changes | split("\n"))}' | tee update.json
+            --arg telegram "$(sed -n 's/^APP_VERSION_NAME=//p' gradle.properties)" \
+            '{build: $build, commit: $commit, size: $size, sha256: $sha256, telegram: $telegram, changes: ($changes | split("\n"))}' | tee update.json
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest TransGram.apk update.json --title "TransGram (latest build)" --notes "Build ${GITHUB_RUN_NUMBER}, from ${GITHUB_SHA::7}. Open this page on your phone and tap TransGram.apk to install, or update from within the app."
 

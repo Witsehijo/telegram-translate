@@ -20,6 +20,8 @@ Unofficial fork (shown on the phone as "Telegram Unofficial") of [Telegram for A
 
 **Building:** add repository secrets `TG_API_ID` and `TG_API_HASH` (from https://my.telegram.org) and push to `main`. GitHub Actions builds an arm64 APK and publishes it as the `latest` release. The changes are in `org/telegram/messenger/WitseTranslate.java` plus small `// witse` patches.
 
+**New Telegram versions:** `.github/scripts/merge-telegram.sh` merges the newest Telegram source into the current branch (`.github/telegram-upstream` says which one it is based on). Run the *Stress test TransGram* workflow before building the release.
+
 The signing key is Telegram's public dummy key: fine for sideloading, replace it before sharing the APK.
 
 ---
