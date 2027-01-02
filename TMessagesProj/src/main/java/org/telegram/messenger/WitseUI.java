@@ -30,13 +30,16 @@ public class WitseUI {
     /** The override table (loads the settings on first use). */
     public static SparseIntArray table() {
         if (!loaded) load();
-        return table;
+        return SharedConfig.compactMode ? plainTable : table;
     }
 
     private static final int[] colors = new int[4];
 
     /** Colour table consulted before the theme's own colours; null when nothing is overridden. */
     public static volatile SparseIntArray table;
+
+    /** The same without the bubbles' colours, for Telegram's "Plain" message style: their text colours are unreadable without the bubble. */
+    private static volatile SparseIntArray plainTable;
 
     private static volatile boolean loaded;
 
@@ -121,6 +124,7 @@ public class WitseUI {
 
     private static void rebuild() {
         SparseIntArray t = new SparseIntArray();
+        SparseIntArray plain = new SparseIntArray();
         int c = colors[COLOR_OUT_BUBBLE];
         if (c != 0) {
             int text = contrast(c), secondary = ColorUtils.setAlphaComponent(text, 0xa0);
@@ -151,7 +155,14 @@ public class WitseUI {
             t.put(Theme.key_chat_inTimeSelectedText, secondary);
             t.put(Theme.key_chat_inViews, secondary);
         }
-        c = colors[COLOR_ACCENT];
+        putAccentAndLinks(t);
+        putAccentAndLinks(plain);
+        table = t.size() == 0 ? null : t;
+        plainTable = plain.size() == 0 ? null : plain;
+    }
+
+    private static void putAccentAndLinks(SparseIntArray t) {
+        int c = colors[COLOR_ACCENT];
         if (c != 0) {
             int onAccent = contrast(c);
             t.put(Theme.key_chats_actionBackground, c);
@@ -169,6 +180,5 @@ public class WitseUI {
             t.put(Theme.key_chat_messageLinkIn, c);
             t.put(Theme.key_chat_messageLinkOut, c);
         }
-        table = t.size() == 0 ? null : t;
     }
 }

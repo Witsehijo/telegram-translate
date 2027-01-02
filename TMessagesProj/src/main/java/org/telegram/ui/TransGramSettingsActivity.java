@@ -42,7 +42,7 @@ public class TransGramSettingsActivity extends UniversalFragment {
     private static final int ID_COMPACT = 20, ID_BIG_EMOJI = 21, ID_BOLD_FONT = 22, ID_SECONDS = 23;
     private static final int ID_HIDE_STORIES = 30, ID_HIDE_PREMIUM = 31, ID_HIDE_PHONE = 32;
     private static final int ID_PRIMARY = 40, ID_VOICE_LANG = 41, ID_FALLBACKS = 42, ID_SETUP = 43, ID_TEST = 44, ID_CLEAR_CACHE = 45, ID_LABELS = 46, ID_AI = 47;
-    private static final int ID_RESET = 50, ID_UPDATE = 51;
+    private static final int ID_RESET = 50, ID_UPDATE = 51, ID_SHAPES = 52;
 
     private static final int[] PALETTE = {
         0xFFE53935, 0xFFD81B60, 0xFF8E24AA, 0xFF5E35B1, 0xFF3949AB, 0xFF1E88E5,
@@ -118,6 +118,10 @@ public class TransGramSettingsActivity extends UniversalFragment {
             items.add(UItem.asCheck(ID_BOLD_FONT, "Use the system font for bold text").setChecked(SharedConfig.useSystemBoldFont));
         }
         items.add(UItem.asCheck(ID_SECONDS, "Show seconds in message times").setChecked(WitseUI.showSeconds()));
+        items.add(UItem.asShadow(null));
+
+        items.add(UItem.asHeader("Video messages"));
+        items.add(UItem.asButton(ID_SHAPES, R.drawable.msg_info, "Shapes and two cameras", shapesAllowed() ? "Available" : "Not enabled by Telegram"));
         items.add(UItem.asShadow(null));
 
         items.add(UItem.asHeader("Interface"));
@@ -206,6 +210,9 @@ public class TransGramSettingsActivity extends UniversalFragment {
             case ID_VOICE_LANG:
                 pickVoiceLanguage();
                 return;
+            case ID_SHAPES:
+                BulletinFactory.of(this).createSimpleBulletin(R.raw.info, shapesAllowed() ? "Start a video message and lock it: the shape button is next to stop." : "Telegram switches these on for each account.").show();
+                return;
             case ID_UPDATE:
                 checkUpdate();
                 return;
@@ -230,6 +237,11 @@ public class TransGramSettingsActivity extends UniversalFragment {
     }
 
     // ---- updates ----
+
+    /** Telegram's own switch for this account, see InstantCameraView2.updatePlainRound. */
+    private boolean shapesAllowed() {
+        return getMessagesController().config.roundVideoEffectsEnabled.get();
+    }
 
     private void checkUpdate() {
         if (WitseUpdate.isDownloading()) {

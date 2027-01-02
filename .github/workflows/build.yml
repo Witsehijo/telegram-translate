@@ -8,6 +8,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+  actions: read
 concurrency:
   group: build
   cancel-in-progress: true
@@ -62,6 +63,23 @@ jobs:
 
       - name: Build APK
         run: ./gradlew :TMessagesProj_App:assembleAfatRelease -PwitseBuild=${{ github.run_number }} --stacktrace -Dorg.gradle.jvmargs="-Xmx6g -XX:MaxMetaspaceSize=1g" -Porg.gradle.parallel=false
+
+      # publishing offers the build to phones, so the same commit must have passed the emulator test; start both together
+      - name: Wait for the stress test of this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 120); do
+            R=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/stress.yml/runs?head_sha=$GITHUB_SHA&per_page=1" --jq '.workflow_runs[0] | "\(.status) \(.conclusion)"') || R="unknown"
+            echo "stress test: $R"
+            case "$R" in
+              "completed success") exit 0;;
+              completed*) echo "::error::the stress test didn't pass, so this build isn't published"; exit 1;;
+              "null null") [ $i -lt 10 ] || { echo "::error::no stress test for this commit: run it, then run this again"; exit 1; };;
+            esac
+            sleep 60
+          done
+          echo "::error::the stress test didn't finish in time"; exit 1
 
       - name: Publish APK as the 'latest' release
         env:

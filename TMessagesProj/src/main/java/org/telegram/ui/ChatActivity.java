@@ -16468,6 +16468,7 @@ public class ChatActivity extends BaseFragment implements
                 replyImageView.setVisibility(View.INVISIBLE);
                 layoutParams1.leftMargin = layoutParams2.leftMargin = layoutParams3.leftMargin = AndroidUtilities.dp(52);
             } else {
+                org.telegram.messenger.WitseRoundThumb.apply(replyImageView.getImageReceiver(), thumbMediaMessageObject); // witse: two-camera and shaped video messages
                 if (thumbMediaMessageObject.isRoundVideo()) {
                     replyImageView.setRoundRadius(AndroidUtilities.dp(17));
                 } else {
@@ -30467,6 +30468,7 @@ public class ChatActivity extends BaseFragment implements
                     }
                     layoutParams1.leftMargin = layoutParams2.leftMargin = layoutParams3.leftMargin = layoutParams4.leftMargin = layoutParams5.leftMargin = dp(23);
                 } else {
+                    org.telegram.messenger.WitseRoundThumb.apply(pinnedMessageImageView[1].getImageReceiver(), pinnedMessageObject); // witse: two-camera and shaped video messages
                     if (pinnedMessageObject.isRoundVideo()) {
                         pinnedMessageImageView[1].setRoundRadius(AndroidUtilities.dp(16));
                     } else {
